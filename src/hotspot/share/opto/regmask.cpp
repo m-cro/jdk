@@ -134,14 +134,8 @@ bool RegMask::is_aligned_pairs() const {
   assert(valid_watermarks(), "sanity");
   for (unsigned i = _lwm; i <= _hwm; i++) {
     uintptr_t bits = rm_word(i);
-    while (bits) {              // Check bits for pairing
-      uintptr_t bit = uintptr_t(1) << find_lowest_bit(bits); // Extract low bit
-      // Low bit is not odd means its mis-aligned.
-      if ((bit & fives) == 0) return false;
-      bits -= bit;              // Remove bit from mask
-      // Check for aligned adjacent bit
-      if ((bits & (bit << 1U)) == 0) return false;
-      bits -= (bit << 1U); // Remove other halve of pair
+    if (((bits ^ (bits >> 1U)) & fives) != 0) {
+      return false;
     }
   }
   return true;
@@ -269,12 +263,20 @@ void RegMask::clear_to_sets(const unsigned int size) {
   assert(is_power_of_2(size), "sanity");
   assert(valid_watermarks(), "sanity");
   uintptr_t low_bits_mask = low_bits[size >> 2U];
+  uintptr_t high_bits_mask = low_bits_mask << (size - 1U);
   for (unsigned i = _lwm; i <= _hwm; i++) {
-    uintptr_t bits = rm_word(i);
-    uintptr_t sets = (bits & low_bits_mask);
-    for (unsigned j = 1U; j < size; j++) {
-      sets = (bits & (sets << 1U)); // filter bits which produce whole sets
+    uintptr_t sets = rm_word(i);
+    sets &= (sets << 1U);           // Filter pairs of adjacent bits
+    if (size > 2) {
+      sets &= (sets << 2U);         // Filter quads of adjacent bits
+      if (size > 4) {
+        sets &= (sets << 4U);       // Filter octets of adjacent bits
+        if (size > 8) {
+          sets &= (sets << 8U);     // Filter 16-bit runs of adjacent bits
+        }
+      }
     }
+    sets &= high_bits_mask;         // Keep only aligned set high bits
     sets |= (sets >> 1U);           // Smear 1 hi-bit into a set
     if (size > 2) {
       sets |= (sets >> 2U);         // Smear 2 hi-bits into a set
@@ -298,12 +300,18 @@ void RegMask::smear_to_sets(const unsigned int size) {
   assert(valid_watermarks(), "sanity");
   uintptr_t low_bits_mask = low_bits[size >> 2U];
   for (unsigned i = _lwm; i <= _hwm; i++) {
-    uintptr_t bits = rm_word(i);
-    uintptr_t sets = 0;
-    for (unsigned j = 0; j < size; j++) {
-      sets |= (bits & low_bits_mask);  // collect partial bits
-      bits  = bits >> 1U;
+    uintptr_t sets = rm_word(i);
+    sets |= (sets >> 1U);           // Collect bits from pairs
+    if (size > 2) {
+      sets |= (sets >> 2U);         // Collect bits from quads
+      if (size > 4) {
+        sets |= (sets >> 4U);       // Collect bits from octets
+        if (size > 8) {
+          sets |= (sets >> 8U);     // Collect bits from 16-bit sets
+        }
+      }
     }
+    sets &= low_bits_mask;          // Keep only aligned set low bits
     sets |= (sets << 1U);           // Smear 1 lo-bit  into a set
     if (size > 2) {
       sets |= (sets << 2U);         // Smear 2 lo-bits into a set
