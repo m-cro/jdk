@@ -550,6 +550,47 @@ public:
       return TypeIntMirror<S<CTP>, U<CTP>>::make(TypeIntPrototype<S<CTP>, U<CTP>>{{lo, hi}, {ulo, uhi}, {zeros, ones}});
     });
   }
+
+  // Bit expansion sequentially reads source bits starting from LSB and places
+  // them at bit positions where the corresponding mask bit is 1.  Remaining
+  // positions (where mask bit is 0) are set to 0.
+  template <class CTP>
+  static CTP infer_expand_bits(CTP t1, CTP t2) {
+    return infer_binary(t1, t2, [](const TypeIntMirror<S<CTP>, U<CTP>>& st1, const TypeIntMirror<S<CTP>, U<CTP>>& st2) {
+      const S<CTP> lo = std::numeric_limits<S<CTP>>::min();
+      const S<CTP> hi = std::numeric_limits<S<CTP>>::max();
+      const U<CTP> ulo = U<CTP>(0);
+      // Output bits outside mask are 0, and expand(0, mask) == 0.
+      const U<CTP> uhi = (st1._uhi == U<CTP>(0)) ? U<CTP>(0) : st2._uhi;
+
+      // Output bits where mask is known 0 must be 0.
+      U<CTP> zeros = st2._bits._zeros;
+      U<CTP> ones = U<CTP>(0);
+
+      // Walk mask bits from LSB to MSB, copying known src bits up to the first
+      // unknown mask bit.
+      int src_bit_idx = 0;
+      for (int op_bit_idx = 0; op_bit_idx < HotSpotNumerics::type_width<U<CTP>>(); op_bit_idx++) {
+        const U<CTP> op_bit_mask = U<CTP>(1) << op_bit_idx;
+        if ((st2._bits._zeros & op_bit_mask) != U<CTP>(0)) {
+          continue;
+        }
+        if ((st2._bits._ones & op_bit_mask) == U<CTP>(0)) {
+          break;
+        }
+
+        const U<CTP> src_bit_mask = U<CTP>(1) << src_bit_idx;
+        if ((st1._bits._zeros & src_bit_mask) != U<CTP>(0)) {
+          zeros |= op_bit_mask;
+        } else if ((st1._bits._ones & src_bit_mask) != U<CTP>(0)) {
+          ones |= op_bit_mask;
+        }
+        src_bit_idx++;
+      }
+
+      return TypeIntMirror<S<CTP>, U<CTP>>::make(TypeIntPrototype<S<CTP>, U<CTP>>{{lo, hi}, {ulo, uhi}, {zeros, ones}});
+    });
+  }
 };
 
 #endif // SHARE_OPTO_RANGEINFERENCE_HPP

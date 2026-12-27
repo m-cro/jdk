@@ -224,75 +224,6 @@ Node* ExpandBitsNode::Identity(PhaseGVN* phase) {
   return compress_expand_identity(phase, this);
 }
 
-// Bit expansion is a reverse process of bit compression. It sequentially reads source bits
-// starting from LSB and places them at bit positions in result value where corresponding mask bits
-// are 1. Thus, bit expansion for non-negative mask value will always generate a +ve value, this is
-// because sign bit of result will never be set to 1 as corresponding mask bit is always 0.
-static const Type* expand_bits_value(const TypeInteger* mask_type, BasicType bt) {
-  assert(bt == T_INT || bt == T_LONG, "unexpected BasicType %s", type2name(bt));
-  jlong hi = bt == T_INT ? max_jint : max_jlong;
-  jlong lo = bt == T_INT ? min_jint : min_jlong;
-
-  if (mask_type->is_con()) {
-    // Case A) Constant mask
-    jlong maskcon = mask_type->get_con_as_long(bt);
-    if (maskcon >= 0L) {
-      //   Case A.2.1 constant mask >= 0
-      //     Result.Hi = mask, optimistically assuming all source bits
-      //     read starting from least significant bit positions are 1.
-      //     Result.Lo = 0, because at least one bit in mask is zero.
-      //   e.g.
-      //    src = 0xXXXXXXXX (non-constant source)
-      //    mask = 0x7FFFFFFF (constant mask >= 0)
-      //    result.hi = 0x7FFFFFFF
-      //    result.lo = 0
-      hi = maskcon;
-      lo = 0L;
-    } else {
-      //   Case A.2.2) mask < 0
-      //     For constant mask strictly less than zero, the maximum result value will be
-      //     the same as the mask value with its sign bit flipped, assuming all source bits
-      //     except the MSB bit are set(one).
-      //
-      //     To compute minimum result value we assume all but last read source bit as zero,
-      //     this is because sign bit of result will always be set to 1 while other bit
-      //     corresponding to set mask bit should be zero.
-      //   e.g.
-      //    src = 0xXXXXXXXX (non-constant source)
-      //    mask = 0xEFFFFFFF (constant mask)
-      //    result.hi = 0xEFFFFFFF ^ 0x80000000 = 0x6FFFFFFF
-      //    result.lo = 0x80000000
-      //
-      hi = maskcon ^ lo;
-      // lo still retains MIN_INT/LONG.
-      assert(lo == (bt == T_INT ? min_jint : min_jlong), "");
-    }
-  } else {
-    // Case B) Non-constant mask.
-    jlong max_mask = mask_type->hi_as_long();
-    jlong min_mask = mask_type->lo_as_long();
-    // Since mask here a range and not a constant value, hence being
-    // conservative in determining the value range of result.
-    if (min_mask >= 0L) {
-      // Lemma 2: Based on the integral type invariant ie. TypeInteger.lo <= TypeInteger.hi,
-      // if the lower bound of non-constant mask is a non-negative value then result can never
-      // be greater than the mask.
-      // Proof: Since lower bound of the mask is a non-negative value, hence most significant
-      // bit of its entire value must be unset(zero). If all the lower order 'n' source bits
-      // where n corresponds to popcount of mask are set(ones) then upper bound of the result equals
-      // mask. In order to compute the lower bound, we pssimistically assume all the lower order 'n'
-      // source bits are unset(zero) there by resuling into a zero value.
-      hi = max_mask;
-      lo = 0;
-    } else {
-      // preserve the lo and hi bounds estimated till now.
-    }
-  }
-
-  return bt == T_INT ? static_cast<const Type*>(TypeInt::make(lo, hi, Type::WidenMax)) :
-                       static_cast<const Type*>(TypeLong::make(lo, hi, Type::WidenMax));
-}
-
 jlong CompressBitsNode::compress_bits(jlong src, jlong mask, int bit_count) {
   jlong res = 0;
   for (int i = 0, j = 0; i < bit_count; i++) {
@@ -341,23 +272,10 @@ const Type* ExpandBitsNode::Value(PhaseGVN* phase) const {
   }
 
   BasicType bt = bottom_type()->basic_type();
-  const TypeInteger* src_type = t1->as_integer(bt);
-  const TypeInteger* mask_type = t2->as_integer(bt);
-  int w = bt == T_INT ? 32 : 64;
-
-  // Constant fold if both src and mask are constants.
-  if (src_type->is_con() && mask_type->is_con()) {
-     jlong src = src_type->get_con_as_long(bt);
-     jlong mask = mask_type->get_con_as_long(bt);
-     jlong res = expand_bits(src, mask, w);
-     return bt == T_INT ? static_cast<const Type*>(TypeInt::make(res)) :
-                          static_cast<const Type*>(TypeLong::make(res));
+  if (bt == T_INT) {
+    return RangeInference::infer_expand_bits(t1->as_int(), t2->as_int());
+  } else {
+    assert(bt == T_LONG, "unexpected BasicType %s", type2name(bt));
+    return RangeInference::infer_expand_bits(t1->as_long(), t2->as_long());
   }
-
-  // Result is zero if src is zero irrespective of mask value.
-  if (src_type == TypeInteger::zero(bt)) {
-     return TypeInteger::zero(bt);
-  }
-
-  return expand_bits_value(mask_type, bt);
 }
