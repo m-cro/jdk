@@ -453,6 +453,70 @@ public:
     return CT<CTP>::make(proto, t1->_widen);
   }
 
+  // Infer the result of arithmetic right shift by a normalized constant shift
+  // amount (0 <= masked_shift < bit width).  Analyze each simple interval
+  // separately because all values in a simple interval have the same sign.
+  template <class CTP>
+  static CTP infer_rshift(CTP t1, int masked_shift) {
+    assert(masked_shift >= 0 &&
+        masked_shift < HotSpotNumerics::type_width<U<CTP>>(),
+        "shift is out of range");
+    if (masked_shift == 0) {
+      return t1;
+    }
+
+    constexpr int W = HotSpotNumerics::type_width<U<CTP>>();
+    const U<CTP> top_mask = ~U<CTP>(0) << (W - masked_shift);
+    TypeIntMirror<S<CTP>, U<CTP>> res;
+    bool is_init = false;
+
+    for (const auto& st : SimpleIntervalIterable<CTP>(t1)) {
+      const bool is_neg = st._hi < S<CTP>(0);
+      const U<CTP> neg_fill = is_neg ? top_mask : U<CTP>(0);
+      const S<CTP> lo = static_cast<S<CTP>>((static_cast<U<CTP>>(st._lo) >> masked_shift) | neg_fill);
+      const S<CTP> hi = static_cast<S<CTP>>((static_cast<U<CTP>>(st._hi) >> masked_shift) | neg_fill);
+      const U<CTP> zeros = (st._bits._zeros >> masked_shift) | (is_neg ? U<CTP>(0) : top_mask);
+      const U<CTP> ones = (st._bits._ones >> masked_shift) | neg_fill;
+      const auto current = TypeIntMirror<S<CTP>, U<CTP>>::make(
+          TypeIntPrototype<S<CTP>, U<CTP>>{{lo, hi}, {U<CTP>(0), std::numeric_limits<U<CTP>>::max()}, {zeros, ones}});
+
+      if (is_init) {
+        res = res.meet(current);
+      } else {
+        is_init = true;
+        res = current;
+      }
+    }
+
+    assert(is_init, "must be initialized");
+    // Apply widen once on the union to preserve CCP monotonicity.
+    return CT<CTP>::make(res, t1->_widen);
+  }
+
+  // Infer the result of logical (unsigned) right shift by a normalized
+  // constant shift amount (0 <= masked_shift < bit width).
+  template <class CTP>
+  static CTP infer_urshift(CTP t1, int masked_shift) {
+    assert(masked_shift >= 0 &&
+        masked_shift < HotSpotNumerics::type_width<U<CTP>>(),
+        "shift is out of range");
+    if (masked_shift == 0) {
+      return t1;
+    }
+
+    constexpr int W = HotSpotNumerics::type_width<U<CTP>>();
+    const U<CTP> top_zeros = ~U<CTP>(0) << (W - masked_shift);
+    const U<CTP> ulo = t1->_ulo >> masked_shift;
+    const U<CTP> uhi = t1->_uhi >> masked_shift;
+    const U<CTP> zeros = (t1->_bits._zeros >> masked_shift) | top_zeros;
+    const U<CTP> ones = t1->_bits._ones >> masked_shift;
+
+    TypeIntPrototype<S<CTP>, U<CTP>> proto{{std::numeric_limits<S<CTP>>::min(), std::numeric_limits<S<CTP>>::max()},
+                                           {ulo, uhi},
+                                           {zeros, ones}};
+    return CT<CTP>::make(proto, t1->_widen);
+  }
+
   // Bit compression selects the source bits corresponding to true mask bits, packs them and places
   // them contiguously at destination bit positions starting from least significant bit, remaining
   // higher order bits are set to zero.

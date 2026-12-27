@@ -1439,31 +1439,21 @@ const Type* RShiftNode::ValueIL(PhaseGVN* phase, BasicType bt) const {
   }
 
   const TypeInteger* r1 = t1->as_integer(bt);
-  const TypeInt* r2 = t2->as_int();
+  const TypeInt* mask = TypeInt::make(bits_per_java_integer(bt) - 1);
+  const TypeInt* r2 = RangeInference::infer_and(t2->as_int(), mask);
 
-  // If the shift is a constant, just shift the bounds of the type.
-  // For example, if the shift is 31/63, we just propagate sign bits.
-  if (!r1->is_con() && r2->is_con()) {
+  if (r2->is_con()) {
     uint shift = r2->get_con();
-    shift &= bits_per_java_integer(bt) - 1;  // semantics of Java shifts
     // Shift by a multiple of 32/64 does nothing:
     if (shift == 0) {
       return t1;
     }
-    // Calculate reasonably aggressive bounds for the result.
-    // This is necessary if we are to correctly type things
-    // like (x<<24>>24) == ((byte)x).
-    jlong lo = r1->lo_as_long() >> (jint)shift;
-    jlong hi = r1->hi_as_long() >> (jint)shift;
-    assert(lo <= hi, "must have valid bounds");
-#ifdef ASSERT
-   if (bt == T_INT) {
-     jint lo_verify = checked_cast<jint>(r1->lo_as_long()) >> (jint)shift;
-     jint hi_verify = checked_cast<jint>(r1->hi_as_long()) >> (jint)shift;
-     assert((checked_cast<jint>(lo) == lo_verify) && (checked_cast<jint>(hi) == hi_verify), "inconsistent");
-   }
-#endif
-    const TypeInteger* ti = TypeInteger::make(lo, hi, MAX2(r1->_widen,r2->_widen), bt);
+    if (r1->is_con()) {
+      return TypeInteger::make(r1->get_con_as_long(bt) >> (jint)shift, bt);
+    }
+    const TypeInteger* ti = (bt == T_INT)
+        ? static_cast<const TypeInteger*>(RangeInference::infer_rshift(r1->as_int(), shift))
+        : static_cast<const TypeInteger*>(RangeInference::infer_rshift(r1->as_long(), shift));
 #ifdef ASSERT
     // Make sure we get the sign-capture idiom correct.
     if (shift == bits_per_java_integer(bt) - 1) {
@@ -1478,22 +1468,17 @@ const Type* RShiftNode::ValueIL(PhaseGVN* phase, BasicType bt) const {
     return ti;
   }
 
-  if (!r1->is_con() || !r2->is_con()) {
-    // If the left input is non-negative the result must also be non-negative, regardless of what the right input is.
-    if (r1->lo_as_long() >= 0) {
-      return TypeInteger::make(0, r1->hi_as_long(), MAX2(r1->_widen, r2->_widen), bt);
-    }
-
-    // Conversely, if the left input is negative then the result must be negative.
-    if (r1->hi_as_long() <= -1) {
-      return TypeInteger::make(r1->lo_as_long(), -1, MAX2(r1->_widen, r2->_widen), bt);
-    }
-
-    return TypeInteger::bottom(bt);
+  // If the left input is non-negative the result must also be non-negative, regardless of what the right input is.
+  if (r1->lo_as_long() >= 0) {
+    return TypeInteger::make(0, r1->hi_as_long(), MAX2(r1->_widen, r2->_widen), bt);
   }
 
-  // Signed shift right
-  return TypeInteger::make(r1->get_con_as_long(bt) >> (r2->get_con() & (bits_per_java_integer(bt) - 1)), bt);
+  // Conversely, if the left input is negative then the result must be negative.
+  if (r1->hi_as_long() <= -1) {
+    return TypeInteger::make(r1->lo_as_long(), -1, MAX2(r1->_widen, r2->_widen), bt);
+  }
+
+  return TypeInteger::bottom(bt);
 }
 
 const Type* RShiftINode::Value(PhaseGVN* phase) const {
@@ -1676,33 +1661,19 @@ const Type* URShiftINode::Value(PhaseGVN* phase) const {
   if (t1 == Type::BOTTOM || t2 == Type::BOTTOM)
     return TypeInt::INT;
 
-  if (t2 == TypeInt::INT)
-    return TypeInt::INT;
-
   const TypeInt* r1 = t1->as_int();  // Handy access
-  const TypeInt* r2 = t2->as_int();  // Handy access
+  const TypeInt* r2 = RangeInference::infer_and(t2->as_int(), TypeInt::make(BitsPerJavaInteger - 1));
 
   if (r2->is_con()) {
     uint shift = r2->get_con();
-    shift &= BitsPerJavaInteger-1;  // semantics of Java shifts
     // Shift by a multiple of 32 does nothing:
-    if (shift == 0)  return t1;
-    // Calculate reasonably aggressive bounds for the result.
-    jint lo = (juint)r1->_lo >> (juint)shift;
-    jint hi = (juint)r1->_hi >> (juint)shift;
-    if (r1->_hi >= 0 && r1->_lo < 0) {
-      // If the type has both negative and positive values,
-      // there are two separate sub-domains to worry about:
-      // The positive half and the negative half.
-      jint neg_lo = lo;
-      jint neg_hi = (juint)-1 >> (juint)shift;
-      jint pos_lo = (juint) 0 >> (juint)shift;
-      jint pos_hi = hi;
-      lo = MIN2(neg_lo, pos_lo);  // == 0
-      hi = MAX2(neg_hi, pos_hi);  // == -1 >>> shift;
+    if (shift == 0) {
+      return t1;
     }
-    assert(lo <= hi, "must have valid bounds");
-    const TypeInt* ti = TypeInt::make(lo, hi, MAX2(r1->_widen,r2->_widen));
+    if (r1->is_con()) {
+      return TypeInt::make(static_cast<jint>(static_cast<juint>(r1->get_con()) >> shift));
+    }
+    const TypeInt* ti = RangeInference::infer_urshift(r1, shift);
     #ifdef ASSERT
     // Make sure we get the sign-capture idiom correct.
     if (shift == BitsPerJavaInteger-1) {
@@ -1713,20 +1684,9 @@ const Type* URShiftINode::Value(PhaseGVN* phase) const {
     return ti;
   }
 
-  //
-  // Do not support shifted oops in info for GC
-  //
-  // else if( t1->base() == Type::InstPtr ) {
-  //
-  //   const TypeInstPtr* o = t1->as_instptr();
-  //   if( t1->singleton() )
-  //     return TypeInt::make( ((uint32_t)o->const_oop() + o->_offset) >> shift );
-  // }
-  // else if( t1->base() == Type::KlassPtr ) {
-  //   const TypeKlassPtr* o = t1->as_klassptr();
-  //   if( t1->singleton() )
-  //     return TypeInt::make( ((uint32_t)o->const_oop() + o->_offset) >> shift );
-  // }
+  if (r1->_lo >= 0) {
+    return TypeInt::make(0, r1->_hi, MAX2(r1->_widen, r2->_widen));
+  }
 
   return TypeInt::INT;
 }
@@ -1837,35 +1797,19 @@ const Type* URShiftLNode::Value(PhaseGVN* phase) const {
   if (t1 == Type::BOTTOM || t2 == Type::BOTTOM)
     return TypeLong::LONG;
 
-  if (t2 == TypeInt::INT)
-    return TypeLong::LONG;
-
   const TypeLong* r1 = t1->as_long(); // Handy access
-  const TypeInt* r2 = t2->as_int(); // Handy access
+  const TypeInt* r2 = RangeInference::infer_and(t2->as_int(), TypeInt::make(BitsPerJavaLong - 1));
 
   if (r2->is_con()) {
     uint shift = r2->get_con();
-    shift &= BitsPerJavaLong - 1;  // semantics of Java shifts
     // Shift by a multiple of 64 does nothing:
-    if (shift == 0)  return t1;
-    // Calculate reasonably aggressive bounds for the result.
-    jlong lo = (julong)r1->_lo >> (juint)shift;
-    jlong hi = (julong)r1->_hi >> (juint)shift;
-    if (r1->_hi >= 0 && r1->_lo < 0) {
-      // If the type has both negative and positive values,
-      // there are two separate sub-domains to worry about:
-      // The positive half and the negative half.
-      jlong neg_lo = lo;
-      jlong neg_hi = (julong)-1 >> (juint)shift;
-      jlong pos_lo = (julong) 0 >> (juint)shift;
-      jlong pos_hi = hi;
-      //lo = MIN2(neg_lo, pos_lo);  // == 0
-      lo = neg_lo < pos_lo ? neg_lo : pos_lo;
-      //hi = MAX2(neg_hi, pos_hi);  // == -1 >>> shift;
-      hi = neg_hi > pos_hi ? neg_hi : pos_hi;
+    if (shift == 0) {
+      return t1;
     }
-    assert(lo <= hi, "must have valid bounds");
-    const TypeLong* tl = TypeLong::make(lo, hi, MAX2(r1->_widen,r2->_widen));
+    if (r1->is_con()) {
+      return TypeLong::make(static_cast<jlong>(static_cast<julong>(r1->get_con()) >> shift));
+    }
+    const TypeLong* tl = RangeInference::infer_urshift(r1, shift);
     #ifdef ASSERT
     // Make sure we get the sign-capture idiom correct.
     if (shift == BitsPerJavaLong - 1) {
@@ -1874,6 +1818,10 @@ const Type* URShiftLNode::Value(PhaseGVN* phase) const {
     }
     #endif
     return tl;
+  }
+
+  if (r1->_lo >= 0) {
+    return TypeLong::make(0, r1->_hi, MAX2(r1->_widen, r2->_widen));
   }
 
   return TypeLong::LONG;                // Give up
