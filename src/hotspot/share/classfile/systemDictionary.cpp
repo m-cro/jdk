@@ -382,10 +382,8 @@ Klass* SystemDictionary::resolve_or_null(Symbol* class_name, Handle class_loader
   } else {
     assert(class_name != nullptr && !Signature::is_array(class_name), "must be");
     if (Signature::has_envelope(class_name)) {
-      ResourceMark rm(THREAD);
       // Ignore wrapping L and ;.
-      TempNewSymbol name = SymbolTable::new_symbol(class_name->as_C_string() + 1,
-                                                   class_name->utf8_length() - 2);
+      TempNewSymbol name = Signature::strip_envelope(class_name);
       return resolve_instance_class_or_null(name, class_loader, THREAD);
     } else {
       return resolve_instance_class_or_null(class_name, class_loader, THREAD);
