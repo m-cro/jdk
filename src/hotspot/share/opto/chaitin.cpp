@@ -1660,26 +1660,29 @@ uint PhaseChaitin::Select( ) {
         // at retry_next_chunk.
         if (nreg < LRG::SPILL_REG) {
 #ifndef PRODUCT
-          uint size = lrg->mask().size();
-          ResourceMark rm(C->regmask_arena());
-          RegMask trace_mask(lrg->mask(), C->regmask_arena());
+          if (trace_spilling()) {
+            uint size = lrg->mask().size();
+            ResourceMark rm(C->regmask_arena());
+            RegMask trace_mask(lrg->mask(), C->regmask_arena());
+            lrg->subtract_inner(nlrg.mask());
+            if (lrg->mask().size() != size) {
+              ttyLocker ttyl;
+              tty->print("L%d ", lidx);
+              trace_mask.dump();
+              tty->print(" intersected L%d ", neighbor);
+              nlrg.mask().dump();
+              tty->print(" removed ");
+              trace_mask.subtract(lrg->mask());
+              trace_mask.dump();
+              tty->print(" leaving ");
+              lrg->mask().dump();
+              tty->cr();
+            }
+          } else
 #endif
-          lrg->subtract_inner(nlrg.mask());
-#ifndef PRODUCT
-          if (trace_spilling() && lrg->mask().size() != size) {
-            ttyLocker ttyl;
-            tty->print("L%d ", lidx);
-            trace_mask.dump();
-            tty->print(" intersected L%d ", neighbor);
-            nlrg.mask().dump();
-            tty->print(" removed ");
-            trace_mask.subtract(lrg->mask());
-            trace_mask.dump();
-            tty->print(" leaving ");
-            lrg->mask().dump();
-            tty->cr();
+          {
+            lrg->subtract_inner(nlrg.mask());
           }
-#endif
         }
       }
     }
