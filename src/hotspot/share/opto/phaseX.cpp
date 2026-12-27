@@ -3469,13 +3469,16 @@ void PhaseCCP::push_cmpu(Unique_Node_List<Node>& worklist, const Node* use) cons
 //
 void PhaseCCP::push_bool_with_cmpu_and_mask(Unique_Node_List<Node>& worklist, const Node* use) const {
   uint use_op = use->Opcode();
-  if (use_op != Op_AndI && (use_op != Op_AddI || use->in(2)->find_int_con(0) != 1)) {
+  const bool is_int_match = use_op == Op_AndI || (use_op == Op_AddI && use->in(2)->find_int_con(0) == 1);
+  const bool is_long_match = use_op == Op_AndL || (use_op == Op_AddL && use->in(2)->find_long_con(0) == 1L);
+  if (!is_int_match && !is_long_match) {
     // Not "m & x" or "m + 1"
     return;
   }
+  const int expected_cmpu = is_int_match ? Op_CmpU : Op_CmpUL;
   for (DUIterator_Fast imax, i = use->fast_outs(imax); i < imax; i++) {
     Node* cmpu = use->fast_out(i);
-    if (cmpu->Opcode() == Op_CmpU) {
+    if (cmpu->Opcode() == expected_cmpu) {
       push_bool_matching_case1b(worklist, cmpu);
     }
   }
@@ -3483,22 +3486,27 @@ void PhaseCCP::push_bool_with_cmpu_and_mask(Unique_Node_List<Node>& worklist, co
 
 // Push any Bool below 'cmpu' that matches case (1b) of BoolNode::Value_cmpu_and_mask().
 void PhaseCCP::push_bool_matching_case1b(Unique_Node_List<Node>& worklist, const Node* cmpu) const {
-  assert(cmpu->Opcode() == Op_CmpU, "must be");
+  assert(cmpu->Opcode() == Op_CmpU || cmpu->Opcode() == Op_CmpUL, "must be");
+  const bool is_int = cmpu->Opcode() == Op_CmpU;
+  const int and_op = is_int ? Op_AndI : Op_AndL;
+  const int add_op = is_int ? Op_AddI : Op_AddL;
   for (DUIterator_Fast imax, i = cmpu->fast_outs(imax); i < imax; i++) {
     Node* bol = cmpu->fast_out(i);
     if (!bol->is_Bool() || bol->as_Bool()->_test._test != BoolTest::lt) {
       // Not a Bool with "<u"
       continue;
     }
-    Node* andI = cmpu->in(1);
-    Node* addI = cmpu->in(2);
-    if (andI->Opcode() != Op_AndI || addI->Opcode() != Op_AddI || addI->in(2)->find_int_con(0) != 1) {
+    Node* and_node = cmpu->in(1);
+    Node* add_node = cmpu->in(2);
+    if (and_node->Opcode() != and_op ||
+        add_node->Opcode() != add_op ||
+        (is_int ? add_node->in(2)->find_int_con(0) : add_node->in(2)->find_long_con(0)) != 1) {
       // Not "m & x" and "m + 1"
       continue;
     }
 
-    Node* m = addI->in(1);
-    if (m == andI->in(1) || m == andI->in(2)) {
+    Node* m = add_node->in(1);
+    if (m == and_node->in(1) || m == and_node->in(2)) {
       // Is "m" shared? Matched (1b) and thus we revisit Bool.
       push_if_not_bottom_type(worklist, bol);
     }

@@ -1774,6 +1774,30 @@ Node *BoolNode::Ideal(PhaseGVN *phase, bool can_reshape) {
     }
   }
 
+  // Transform: "((x & (m - 1)) <u m)" or "(((m - 1) & x) <u m)" into "(m >u 0)"
+  // This is case [CMPU_MASK] which is further described at the method comment of BoolNode::Value_cmpu_and_mask().
+  // Keep this before the TypeInt check on cmp2 so 64-bit CmpUL is also handled.
+  if ((cop == Op_CmpU || cop == Op_CmpUL) && _test._test == BoolTest::lt) {
+    const BasicType bt = cop == Op_CmpU ? T_INT : T_LONG;
+    const int and_op = bt == T_INT ? Op_AndI : Op_AndL;
+    const int add_op = bt == T_INT ? Op_AddI : Op_AddL;
+    if (cmp1_op == and_op) {
+      Node* m = cmp2; // RHS: m
+      for (int add_idx = 1; add_idx <= 2; add_idx++) { // LHS: "(m + (-1)) & x" or "x & (m + (-1))"?
+        Node* maybe_m_minus_1 = cmp1->in(add_idx);
+        if (maybe_m_minus_1->Opcode() == add_op &&
+            (bt == T_INT ? maybe_m_minus_1->in(2)->find_int_con(0)
+                         : maybe_m_minus_1->in(2)->find_long_con(0)) == -1 &&
+            maybe_m_minus_1->in(1) == m) {
+          Node* zero = phase->integercon(0, bt);
+          Node* m_cmpu_0 = phase->transform(bt == T_INT ? static_cast<Node*>(new CmpUNode(m, zero))
+                                                        : static_cast<Node*>(new CmpULNode(m, zero)));
+          return new BoolNode(m_cmpu_0, BoolTest::gt);
+        }
+      }
+    }
+  }
+
   // Change "bool eq/ne (cmp (xor X 1) 0)" into "bool ne/eq (cmp X 0)".
   // The XOR-1 is an idiom used to flip the sense of a bool.  We flip the
   // test instead.
@@ -1789,21 +1813,6 @@ Node *BoolNode::Ideal(PhaseGVN *phase, bool can_reshape) {
        _test._test == BoolTest::ne) ) {
     Node *ncmp = phase->transform(new CmpINode(j_xor->in(1),cmp2));
     return new BoolNode( ncmp, _test.negate() );
-  }
-
-  // Transform: "((x & (m - 1)) <u m)" or "(((m - 1) & x) <u m)" into "(m >u 0)"
-  // This is case [CMPU_MASK] which is further described at the method comment of BoolNode::Value_cmpu_and_mask().
-  if (cop == Op_CmpU && _test._test == BoolTest::lt && cmp1_op == Op_AndI) {
-    Node* m = cmp2; // RHS: m
-    for (int add_idx = 1; add_idx <= 2; add_idx++) { // LHS: "(m + (-1)) & x" or "x & (m + (-1))"?
-      Node* maybe_m_minus_1 = cmp1->in(add_idx);
-      if (maybe_m_minus_1->Opcode() == Op_AddI &&
-          maybe_m_minus_1->in(2)->find_int_con(0) == -1 &&
-          maybe_m_minus_1->in(1) == m) {
-        Node* m_cmpu_0 = phase->transform(new CmpUNode(m, phase->intcon(0)));
-        return new BoolNode(m_cmpu_0, BoolTest::gt);
-      }
-    }
   }
 
   // Change (arraylength <= 0) or (arraylength == 0)
@@ -2008,26 +2017,34 @@ Node *BoolNode::Ideal(PhaseGVN *phase, bool can_reshape) {
 // in BoolNode::Ideal since we create a new non-constant node (see [CMPU_MASK]).
 const Type* BoolNode::Value_cmpu_and_mask(PhaseValues* phase) const {
   Node* cmp = in(1);
-  if (is_exact<Op_CmpU>(cmp)) {
+  if (is_exact<Op_CmpU>(cmp) || is_exact<Op_CmpUL>(cmp)) {
+    const BasicType bt = cmp->Opcode() == Op_CmpU ? T_INT : T_LONG;
+    const int and_op = bt == T_INT ? Op_AndI : Op_AndL;
+    const int add_op = bt == T_INT ? Op_AddI : Op_AddL;
     Node* cmp1 = cmp->in(1);
     Node* cmp2 = cmp->in(2);
 
-    if (cmp1->Opcode() == Op_AndI) {
+    if (cmp1->Opcode() == and_op) {
       Node* m = nullptr;
       if (_test._test == BoolTest::le) {
         // (1a) "((x & m) <=u m)", cmp2 = m
         m = cmp2;
-      } else if (_test._test == BoolTest::lt && cmp2->Opcode() == Op_AddI && cmp2->in(2)->find_int_con(0) == 1) {
+      } else if (_test._test == BoolTest::lt &&
+                 cmp2->Opcode() == add_op &&
+                 (bt == T_INT ? cmp2->in(2)->find_int_con(0)
+                              : cmp2->in(2)->find_long_con(0)) == 1) {
         // (1b) "(x & m) <u m + 1" and "(m & x) <u m + 1", cmp2 = m + 1
         Node* rhs_m = cmp2->in(1);
-        const TypeInt* rhs_m_type = phase->type(rhs_m)->isa_int();
-        if (rhs_m_type != nullptr && (rhs_m_type->_lo > -1 || rhs_m_type->_hi < -1)) {
+        const TypeInteger* rhs_m_type = phase->type(rhs_m)->isa_integer(bt);
+        if (rhs_m_type != nullptr &&
+            !(bt == T_INT ? rhs_m_type->as_int()->contains(-1)
+                          : rhs_m_type->as_long()->contains(-1L))) {
           // Exclude any case where m == -1 is possible.
           m = rhs_m;
         }
       }
 
-      if (cmp1->in(2) == m || cmp1->in(1) == m) {
+      if (m != nullptr && (cmp1->in(2) == m || cmp1->in(1) == m)) {
         return TypeInt::ONE;
       }
     }
