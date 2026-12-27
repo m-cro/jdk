@@ -49,7 +49,7 @@ class Http1HeaderParser {
     private static final char HT = '\t';
     private static final char SP = ' ';
 
-    private StringBuilder sb = new StringBuilder();
+    private final StringBuilder sb = new StringBuilder(128);
     private String statusLine;
     private int responseCode;
     private HttpHeaders headers;
@@ -198,7 +198,7 @@ class Http1HeaderParser {
 
         statusLine = sb.toString();
         size = size + 32 + statusLine.length();
-        sb = new StringBuilder();
+        sb.setLength(0);
         if (!statusLine.startsWith("HTTP/1.")) {
             throw protocolException("Invalid status line: \"%s\"", statusLine);
         }
@@ -206,7 +206,7 @@ class Http1HeaderParser {
             throw protocolException("Invalid status line: \"%s\"", statusLine);
         }
         try {
-            responseCode = Integer.parseInt(statusLine.substring(9, 12));
+            responseCode = Integer.parseInt(statusLine, 9, 12, 10);
         } catch (NumberFormatException nfe) {
             throw protocolException("Invalid status line: \"%s\"", statusLine);
         }
@@ -305,7 +305,7 @@ class Http1HeaderParser {
         }
         size = newSize(size, name.length(), value.length());
         privateMap.computeIfAbsent(name.toLowerCase(Locale.US),
-                                   k -> new ArrayList<>()).add(value);
+                                   k -> new ArrayList<>(1)).add(value);
     }
 
     private void resumeOrLF(ByteBuffer input) throws ProtocolException {
@@ -321,7 +321,7 @@ class Http1HeaderParser {
             checkMaxHeaderSize(sb.length());
             state = State.HEADER;
         } else {
-            sb = new StringBuilder();
+            sb.setLength(0);
             sb.append(c);
             checkMaxHeaderSize(1);
             state = State.HEADER;
@@ -336,7 +336,7 @@ class Http1HeaderParser {
                 // no continuation line - flush
                 // previous header value.
                 String headerString = sb.toString();
-                sb = new StringBuilder();
+                sb.setLength(0);
                 addHeaderFromString(headerString);
             }
             if (c == CR) {
@@ -356,7 +356,7 @@ class Http1HeaderParser {
                 // no continuation line - flush
                 // previous header value.
                 String headerString = sb.toString();
-                sb = new StringBuilder();
+                sb.setLength(0);
                 addHeaderFromString(headerString);
             }
             sb.append(c);

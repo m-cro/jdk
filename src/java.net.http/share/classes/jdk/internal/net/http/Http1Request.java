@@ -493,15 +493,23 @@ class Http1Request {
 
     private static final byte[] CRLF = {'\r', '\n'};
     private static final byte[] EMPTY_CHUNK_BYTES = {'0', '\r', '\n'};
+    private static final byte[] HEX_DIGITS = {
+        '0', '1', '2', '3', '4', '5', '6', '7',
+        '8', '9', 'a', 'b', 'c', 'd', 'e', 'f'
+    };
 
     /** Returns a header for a particular chunk size */
     private static ByteBuffer getHeader(int size) {
-        String hexStr = Integer.toHexString(size);
-        byte[] hexBytes = hexStr.getBytes(US_ASCII);
-        byte[] header = new byte[hexStr.length()+2];
-        System.arraycopy(hexBytes, 0, header, 0, hexBytes.length);
-        header[hexBytes.length] = CRLF[0];
-        header[hexBytes.length+1] = CRLF[1];
+        int clen = (35 - Integer.numberOfLeadingZeros(size | 1)) >>> 2;
+        byte[] header = new byte[clen + 2];
+        int i = clen;
+        int val = size;
+        do {
+            header[--i] = HEX_DIGITS[val & 0xF];
+            val >>>= 4;
+        } while (val != 0);
+        header[clen] = CRLF[0];
+        header[clen + 1] = CRLF[1];
         return ByteBuffer.wrap(header);
     }
 
