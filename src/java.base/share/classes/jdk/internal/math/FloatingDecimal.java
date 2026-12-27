@@ -1637,6 +1637,63 @@ public final class FloatingDecimal {
          */
         int ql = Math.max(MathUtils.flog2pow10(e - 1) - (P[ix] - 1), Q_MIN[ix]);
         int np = e + Math.max(2 - ql, 1);
+        int maxSmallTen = ix == BINARY_64_IX
+                ? ASCIIToBinaryBuffer.MAX_SMALL_TEN
+                : ix == BINARY_32_IX ? ASCIIToBinaryBuffer.SINGLE_MAX_SMALL_TEN : -1;
+        if (maxSmallTen >= 0 && n <= MathUtils.N && n < np) {
+            int dep = e - n;
+            if ((0 <= dep && e <= MathUtils.N)
+                    || (n <= FLOG_10_MAX_LONG && -maxSmallTen <= dep
+                        && dep <= maxSmallTen + (ix == BINARY_64_IX ? MAX_DEC_DIGITS : 0))) {
+                long fl = 0;
+                int j = 0;
+                i = lz;
+                while (j < n) {
+                    if ((ch = in.charAt(i++)) != '.') {
+                        fl = 10 * fl + (ch - '0');
+                        ++j;
+                    }
+                }
+                boolean isNegative = ssign == '-';
+                if (ix == BINARY_64_IX) {
+                    if (0 <= dep && e <= MathUtils.N) {
+                        fl *= MathUtils.pow10(dep);
+                        double v = fl >= 0 ? fl : 2.0 * (fl >>> 1 | fl & 0b1);
+                        return isNegative ? -v : v;
+                    }
+                    double v = fl;
+                    boolean isExact = (long) v == fl;
+                    if (isExact && dep <= ASCIIToBinaryBuffer.MAX_SMALL_TEN) {
+                        v = dep >= 0
+                                ? v * ASCIIToBinaryBuffer.SMALL_10_POW[dep]
+                                : v / ASCIIToBinaryBuffer.SMALL_10_POW[-dep];
+                        return isNegative ? -v : v;
+                    }
+                    if (isExact) {
+                        int ef = (in.charAt(lz) < '9' ? MAX_DEC_DIGITS + 1 : MAX_DEC_DIGITS) - n;
+                        if (ef >= 0 && dep - ef <= ASCIIToBinaryBuffer.MAX_SMALL_TEN) {
+                            v = v * ASCIIToBinaryBuffer.SMALL_10_POW[ef]
+                                    * ASCIIToBinaryBuffer.SMALL_10_POW[dep - ef];
+                            return isNegative ? -v : v;
+                        }
+                    }
+                } else {
+                    if (0 <= dep && e <= MathUtils.N) {
+                        fl *= MathUtils.pow10(dep);
+                        float v = fl >= 0 ? fl : 2.0f * (fl >>> 1 | fl & 0b1);
+                        return isNegative ? -v : v;
+                    }
+                    float v = fl;
+                    boolean isExact = (long) v == fl;
+                    if (isExact && dep <= ASCIIToBinaryBuffer.SINGLE_MAX_SMALL_TEN) {
+                        v = dep >= 0
+                                ? v * ASCIIToBinaryBuffer.SINGLE_SMALL_10_POW[dep]
+                                : v / ASCIIToBinaryBuffer.SINGLE_SMALL_10_POW[-dep];
+                        return isNegative ? -v : v;
+                    }
+                }
+            }
+        }
         byte[] d = new byte[Math.min(n, np)];
         if (n >= np) {
             copyDigits(in, d, np - 1, lz);
