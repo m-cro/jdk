@@ -1328,6 +1328,42 @@ Node* RShiftINode::Identity(PhaseGVN* phase) {
   return IdentityIL(phase, T_INT);
 }
 
+// Called with outer_shift = (_ >> rhs_outer) or (_ >>> rhs_outer).
+// Collapses nested right-shifts with constant rhs:
+//   unsigned: (X >>> c1) >>> c2 => 0 (if c1 + c2 >= nbits) else X >>> (c1 + c2)
+//   signed:   (X >>  c1) >>  c2 => X >> MIN2(c1 + c2, nbits - 1)
+static Node* collapse_nested_shift_right(PhaseGVN* phase, const Node* outer_shift, uint con_outer, BasicType bt, bool is_unsigned) {
+  assert(bt == T_LONG || bt == T_INT, "Unexpected type");
+  const Node* inner_shift = outer_shift->in(1);
+  const int expected_op = is_unsigned ? Op_URShift(bt) : Op_RShift(bt);
+  if (inner_shift->Opcode() != expected_op) {
+    return nullptr;
+  }
+
+  uint nbits = bits_per_java_integer(bt);
+  uint con_inner;
+  if (!mask_shift_amount(phase, inner_shift, nbits, con_inner)) {
+    return nullptr;
+  }
+
+  if (con_inner == 0) {
+    // We let the Identity() of the inner shift do its job.
+    return nullptr;
+  }
+
+  uint total_shift = con_outer + con_inner;
+  if (is_unsigned) {
+    if (total_shift >= nbits) {
+      // Return a fresh constant node rather than cached phase->zerocon(bt).
+      return ConNode::make(TypeInteger::zero(bt));
+    }
+    return URShiftNode::make(inner_shift->in(1), phase->intcon(total_shift), bt);
+  }
+
+  total_shift = MIN2(total_shift, nbits - 1);
+  return RShiftNode::make(inner_shift->in(1), phase->intcon(total_shift), bt);
+}
+
 Node* RShiftNode::IdealIL(PhaseGVN* phase, bool can_reshape, BasicType bt) {
   // Inputs may be TOP if they are dead.
   if (!phase->type(in(1))->is_integer(bt)) {
@@ -1338,6 +1374,12 @@ Node* RShiftNode::IdealIL(PhaseGVN* phase, bool can_reshape, BasicType bt) {
   Node* progress = mask_and_replace_shift_amount(phase, this, bits_per_java_integer(bt), shift);
   if (shift == 0) {
     return NodeSentinel;
+  }
+
+  // Collapse nested signed right-shifts: (X >> c1) >> c2 => X >> min(c1 + c2, nbits - 1)
+  Node* double_shift = collapse_nested_shift_right(phase, this, shift, bt, false);
+  if (double_shift != nullptr) {
+    return double_shift;
   }
 
   // Check for (x & 0xFF000000) >> 24, whose mask can be made smaller.
@@ -1577,16 +1619,11 @@ Node* URShiftINode::Ideal(PhaseGVN* phase, bool can_reshape) {
 
   int in1_op = in(1)->Opcode();
 
-  // Check for ((x>>>a)>>>b) and replace with (x>>>(a+b)) when a+b < 32
-  if( in1_op == Op_URShiftI ) {
-    const TypeInt *t12 = phase->type( in(1)->in(2) )->isa_int();
-    if( t12 && t12->is_con() ) { // Right input is a constant
-      assert( in(1) != in(1)->in(1), "dead loop in URShiftINode::Ideal" );
-      const int con2 = t12->get_con() & 31; // Shift count is always masked
-      const int con3 = con+con2;
-      if( con3 < 32 )           // Only merge shifts if total is < 32
-        return new URShiftINode( in(1)->in(1), phase->intcon(con3) );
-    }
+  // Collapse nested unsigned right-shifts:
+  // (X >>> c1) >>> c2 => 0 (if c1 + c2 >= 32) else X >>> (c1 + c2)
+  Node* double_shift = collapse_nested_shift_right(phase, this, con, T_INT, true);
+  if (double_shift != nullptr) {
+    return double_shift;
   }
 
   // Check for ((x << z) + Y) >>> z.  Replace with x + con>>>z
@@ -1752,6 +1789,13 @@ Node* URShiftLNode::Ideal(PhaseGVN* phase, bool can_reshape) {
 
   // We'll be wanting the right-shift amount as a mask of that many bits
   const jlong mask = jlong(max_julong >> con);
+
+  // Collapse nested unsigned right-shifts:
+  // (X >>> c1) >>> c2 => 0 (if c1 + c2 >= 64) else X >>> (c1 + c2)
+  Node* double_shift = collapse_nested_shift_right(phase, this, con, T_LONG, true);
+  if (double_shift != nullptr) {
+    return double_shift;
+  }
 
   // Check for ((x << z) + Y) >>> z.  Replace with x + con>>>z
   // The idiom for rounding to a power of 2 is "(Q+(2^z-1)) >>> z".

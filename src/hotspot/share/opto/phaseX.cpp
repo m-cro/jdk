@@ -2604,6 +2604,14 @@ void PhaseIterGVN::add_users_of_use_to_worklist(Node* n, Node* use, Unique_Node_
              u->Opcode() == Op_URShiftI || u->Opcode() == Op_URShiftL;
     });
   }
+  // If changed RShift/URShift inputs, check outer RShift/URShift users for
+  // nested right-shift collapsing: (X >> C1) >> C2 and (X >>> C1) >>> C2.
+  if (use_op == Op_RShiftI || use_op == Op_RShiftL ||
+      use_op == Op_URShiftI || use_op == Op_URShiftL) {
+    add_users_to_worklist_if(worklist, use, [&](Node* u) {
+      return u->Opcode() == use_op;
+    });
+  }
   // If changed LShift inputs, check And users for shift and mask (And) operation
   if (use_op == Op_LShiftI || use_op == Op_LShiftL) {
     add_users_to_worklist_if(worklist, use, [](Node* u) {
