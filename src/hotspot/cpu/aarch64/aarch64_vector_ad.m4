@@ -66,19 +66,86 @@ OPERAND_VMEMORYA_IMMEDIATE_OFFSET(L, long)
 OPERAND_VMEMORYA_INDIRECT_OFFSET(I)
 OPERAND_VMEMORYA_INDIRECT_OFFSET(L)
 
-// The indOff of vmemA is valid only when the vector element (load to/store from)
-// size equals to memory element (load from/store to) size.
-opclass vmemA(indirect, vmemA_indOffI4, vmemA_indOffL4);
+operand vmemA_indIndexScaled(iRegP reg, iRegLNoSp lreg, immIScale scale) %{
+  constraint(ALLOC_IN_RC(ptr_reg));
+  predicate(vmemA_index_scale_ok(n->as_AddP(), n->in(AddPNode::Offset)->in(2)->get_int()));
+  match(AddP reg (LShiftL lreg scale));
+  op_cost(0);
+  format %{ "[$reg, $lreg, lsl #$scale]" %}
+  interface(MEMORY_INTER) %{
+    base($reg);
+    `index'($lreg);
+    scale($scale);
+    disp(0x0);
+  %}
+%}
+
+operand vmemA_indIndex(iRegP reg, iRegLNoSp lreg) %{
+  constraint(ALLOC_IN_RC(ptr_reg));
+  predicate(vmemA_index_scale_ok(n->as_AddP(), 0));
+  match(AddP reg lreg);
+  op_cost(0);
+  format %{ "[$reg, $lreg]" %}
+  interface(MEMORY_INTER) %{
+    base($reg);
+    `index'($lreg);
+    scale(0x0);
+    disp(0x0);
+  %}
+%}
+
+// The indOff and indIndex* of vmemA are valid only when the vector element
+// (load to/store from) size equals the memory element (load from/store to) size.
+opclass vmemA(indirect, vmemA_indOffI4, vmemA_indOffL4, vmemA_indIndexScaled, vmemA_indIndex);
 
 source_hpp %{
   // Assert that the given node is not a variable shift.
   bool assert_not_var_shift(const Node* n);
+
+  // Check that every use of addp is a vector load/store whose element size matches (1 << scale).
+  bool vmemA_index_scale_ok(AddPNode* addp, int scale);
 
   Assembler::SIMD_Arrangement get_arrangement(const Node* n);
   Assembler::SIMD_RegVariant get_reg_variant(const Node* n);
 %}
 
 source %{
+
+  bool vmemA_index_scale_ok(AddPNode* addp, int scale) {
+    int scaled = 1 << scale;
+    bool matched = false;
+    for (DUIterator_Fast imax, i = addp->fast_outs(imax); i < imax; i++) {
+      Node* u = addp->fast_out(i);
+      int op = u->Opcode();
+      if (op == Op_LoadVector || op == Op_LoadVectorMasked) {
+        if (op == Op_LoadVectorMasked) {
+          for (DUIterator_Fast jmax, j = u->fast_outs(jmax); j < jmax; j++) {
+            if (u->fast_out(j)->Opcode() == Op_VectorLoadMask) {
+              return false;
+            }
+          }
+        }
+        BasicType bt = u->as_LoadVector()->vect_type()->element_basic_type();
+        if (type2aelembytes(bt) != scaled) {
+          return false;
+        }
+        matched = true;
+      } else if (op == Op_StoreVector || op == Op_StoreVectorMasked) {
+        if (op == Op_StoreVectorMasked &&
+            u->in(MemNode::ValueIn)->Opcode() == Op_VectorStoreMask) {
+          return false;
+        }
+        BasicType bt = u->as_StoreVector()->vect_type()->element_basic_type();
+        if (type2aelembytes(bt) != scaled) {
+          return false;
+        }
+        matched = true;
+      } else {
+        return false;
+      }
+    }
+    return matched;
+  }
 
   typedef void (C2_MacroAssembler::* sve_mem_insn_predicate)(FloatRegister Rt, Assembler::SIMD_RegVariant T,
                                                              PRegister Pg, const Address &adr);
@@ -89,30 +156,34 @@ source %{
                                     int opcode, Register base, int index, int size, int disp) {
     sve_mem_insn_predicate insn;
     int mesize = type2aelembytes(mem_elem_bt);
+    switch(mesize) {
+    case 1:
+      insn = is_store ? &C2_MacroAssembler::sve_st1b : &C2_MacroAssembler::sve_ld1b;
+      break;
+    case 2:
+      insn = is_store ? &C2_MacroAssembler::sve_st1h : &C2_MacroAssembler::sve_ld1h;
+      break;
+    case 4:
+      insn = is_store ? &C2_MacroAssembler::sve_st1w : &C2_MacroAssembler::sve_ld1w;
+      break;
+    case 8:
+      insn = is_store ? &C2_MacroAssembler::sve_st1d : &C2_MacroAssembler::sve_ld1d;
+      break;
+    default:
+      assert(false, "unsupported");
+      ShouldNotReachHere();
+    }
     if (index == -1) {
       assert(size == 0, "unsupported address mode: scale size = %d", size);
-      switch(mesize) {
-      case 1:
-        insn = is_store ? &C2_MacroAssembler::sve_st1b : &C2_MacroAssembler::sve_ld1b;
-        break;
-      case 2:
-        insn = is_store ? &C2_MacroAssembler::sve_st1h : &C2_MacroAssembler::sve_ld1h;
-        break;
-      case 4:
-        insn = is_store ? &C2_MacroAssembler::sve_st1w : &C2_MacroAssembler::sve_ld1w;
-        break;
-      case 8:
-        insn = is_store ? &C2_MacroAssembler::sve_st1d : &C2_MacroAssembler::sve_ld1d;
-        break;
-      default:
-        assert(false, "unsupported");
-        ShouldNotReachHere();
-      }
       int imm4 = disp / mesize / Matcher::scalable_vector_reg_size(vector_elem_bt);
       (masm->*insn)(reg, Assembler::elemType_to_regVariant(vector_elem_bt), pg, Address(base, imm4));
     } else {
-      assert(false, "unimplemented");
-      ShouldNotReachHere();
+      assert(disp == 0, "unsupported address mode: disp = %d", disp);
+      assert((1 << size) == mesize, "unsupported address mode: scale = %d, mesize = %d", size, mesize);
+      Register idx_reg = as_Register(index);
+      assert(idx_reg != sp && idx_reg != zr, "invalid SVE index register");
+      (masm->*insn)(reg, Assembler::elemType_to_regVariant(vector_elem_bt), pg,
+                    Address(base, idx_reg, Address::lsl(size)));
     }
   }
 
