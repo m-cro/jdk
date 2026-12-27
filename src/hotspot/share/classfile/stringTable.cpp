@@ -181,12 +181,15 @@ class StringTableConfig : public StackObj {
       return 0;
     }
     *is_dead = false;
+    if (!_alt_hash) {
+      return java_lang_String::hash_code_noupdate(val_oop);
+    }
     ResourceMark rm;
     // All String oops are hashed as unicode
     int length;
     jchar* chars = java_lang_String::as_unicode_string_or_null(val_oop, length);
     if (chars != nullptr) {
-      return hash_string(chars, length, _alt_hash);
+      return hash_string(chars, length, true);
     }
     vm_exit_out_of_memory(length, OOM_MALLOC_ERROR, "get hash from oop");
     return 0;
@@ -340,10 +343,19 @@ void StringTable::trigger_concurrent_work() {
 
 // Probing
 oop StringTable::lookup(Symbol* symbol) {
-  ResourceMark rm;
-  int length;
-  jchar* chars = symbol->as_unicode(length);
-  return lookup(chars, length);
+  StringWrapper wrapped_name(symbol, symbol->utf8_length());
+  unsigned int hash = hash_wrapped_string(wrapped_name);
+  oop string = lookup_shared(wrapped_name, hash);
+  if (string != nullptr) {
+    return string;
+  }
+  if (_alt_hash) {
+    ResourceMark rm;
+    int length;
+    jchar* chars = symbol->as_unicode(length);
+    hash = hash_string(chars, length, true);
+  }
+  return do_lookup(wrapped_name, hash);
 }
 
 oop StringTable::lookup(const jchar* name, int len) {
