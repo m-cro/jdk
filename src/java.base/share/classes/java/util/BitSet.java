@@ -1185,7 +1185,7 @@ public class BitSet implements Cloneable, java.io.Serializable {
         checkInvariants();
 
         final int MAX_INITIAL_CAPACITY = ArraysSupport.SOFT_MAX_ARRAY_LENGTH;
-        int numBits = (wordsInUse > 128) ?
+        int numBits = (wordsInUse > 16) ?
             cardinality() : wordsInUse * BITS_PER_WORD;
         // Avoid overflow in the case of a humongous numBits
         int initialCapacity = (numBits <= (MAX_INITIAL_CAPACITY - 2) / 6) ?
