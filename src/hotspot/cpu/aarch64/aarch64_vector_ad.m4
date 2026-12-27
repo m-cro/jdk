@@ -832,22 +832,22 @@ BINARY_OP_NEON_SVE_PAIRWISE(vmulI, MulVI, mulv, sve_mul, S)
 
 // vector mul - LONG
 
-instruct vmulL_neon(vReg dst, vReg src1, vReg src2) %{
+instruct vmulL_neon(vReg dst, vReg src1, vReg src2, vReg tmp1, vReg tmp2) %{
   predicate(UseSVE == 0 && !n->as_MulVL()->has_int_inputs() &&
             !n->as_MulVL()->has_uint_inputs());
   match(Set dst (MulVL src1 src2));
-  format %{ "vmulL_neon $dst, $src1, $src2\t# 2L" %}
+  effect(TEMP_DEF dst, TEMP tmp1, TEMP tmp2);
+  format %{ "vmulL_neon $dst, $src1, $src2\t# 2L. KILL $tmp1, $tmp2" %}
   ins_encode %{
     uint length_in_bytes = Matcher::vector_length_in_bytes(this);
     assert(length_in_bytes == 16, "must be");
-    __ umov(rscratch1, $src1$$FloatRegister, __ D, 0);
-    __ umov(rscratch2, $src2$$FloatRegister, __ D, 0);
-    __ mul(rscratch2, rscratch2, rscratch1);
-    __ mov($dst$$FloatRegister, __ D, 0, rscratch2);
-    __ umov(rscratch1, $src1$$FloatRegister, __ D, 1);
-    __ umov(rscratch2, $src2$$FloatRegister, __ D, 1);
-    __ mul(rscratch2, rscratch2, rscratch1);
-    __ mov($dst$$FloatRegister, __ D, 1, rscratch2);
+    __ rev64($tmp1$$FloatRegister, __ T4S, $src2$$FloatRegister);
+    __ mulv($tmp1$$FloatRegister, __ T4S, $tmp1$$FloatRegister, $src1$$FloatRegister);
+    __ xtn($tmp2$$FloatRegister, __ T2S, $src1$$FloatRegister, __ T2D);
+    __ uaddlp($dst$$FloatRegister, __ T4S, $tmp1$$FloatRegister);
+    __ xtn($tmp1$$FloatRegister, __ T2S, $src2$$FloatRegister, __ T2D);
+    __ shl($dst$$FloatRegister, __ T2D, $dst$$FloatRegister, 32);
+    __ umlalv($dst$$FloatRegister, __ T2S, $tmp2$$FloatRegister, $tmp1$$FloatRegister);
   %}
   ins_pipe(pipe_slow);
 %}
