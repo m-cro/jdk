@@ -172,6 +172,19 @@ public final /*value*/ class Integer extends Number
         }
 
         if (COMPACT_STRINGS) {
+            if ((radix & (radix - 1)) == 0) {
+                int shift = Integer.numberOfTrailingZeros(radix);
+                if (i >= 0) {
+                    return toUnsignedString0(i, shift);
+                }
+                int val = -i;
+                int mag = Integer.SIZE - Integer.numberOfLeadingZeros(val);
+                int chars = (mag + (shift - 1)) / shift;
+                byte[] buf = new byte[1 + chars];
+                buf[0] = '-';
+                formatUnsignedInt(val, shift, buf, 1, chars);
+                return String.newStringWithLatin1Bytes(buf);
+            }
             byte[] buf = new byte[33];
             boolean negative = (i < 0);
             int charPos = 32;
@@ -376,7 +389,7 @@ public final /*value*/ class Integer extends Number
         int mag = Integer.SIZE - Integer.numberOfLeadingZeros(val);
         int chars = Math.max(((mag + (shift - 1)) / shift), 1);
         byte[] buf = new byte[chars];
-        formatUnsignedInt(val, shift, buf, chars);
+        formatUnsignedInt(val, shift, buf, 0, chars);
         return String.newStringWithLatin1Bytes(buf);
     }
 
@@ -388,16 +401,17 @@ public final /*value*/ class Integer extends Number
      * @param val the unsigned int to format
      * @param shift the log2 of the base to format in (4 for hex, 3 for octal, 1 for binary)
      * @param buf the byte buffer to write to
+     * @param offset the offset in the destination buffer to start at
      * @param len the number of characters to write
      */
-    private static void formatUnsignedInt(int val, int shift, byte[] buf, int len) {
-        int charPos = len;
+    private static void formatUnsignedInt(int val, int shift, byte[] buf, int offset, int len) {
+        int charPos = offset + len;
         int radix = 1 << shift;
         int mask = radix - 1;
         do {
             buf[--charPos] = Integer.digits[val & mask];
             val >>>= shift;
-        } while (charPos > 0);
+        } while (charPos > offset);
     }
 
     /**

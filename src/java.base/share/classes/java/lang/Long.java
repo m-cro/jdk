@@ -156,6 +156,19 @@ public final /*value*/ class Long extends Number
             return toString(i);
 
         if (COMPACT_STRINGS) {
+            if ((radix & (radix - 1)) == 0) {
+                int shift = Integer.numberOfTrailingZeros(radix);
+                if (i >= 0) {
+                    return toUnsignedString0(i, shift);
+                }
+                long val = -i;
+                int mag = Long.SIZE - Long.numberOfLeadingZeros(val);
+                int chars = (mag + (shift - 1)) / shift;
+                byte[] buf = new byte[1 + chars];
+                buf[0] = '-';
+                formatUnsignedLong0(val, shift, buf, 1, chars);
+                return String.newStringWithLatin1Bytes(buf);
+            }
             byte[] buf = new byte[65];
             int charPos = 64;
             boolean negative = (i < 0);
