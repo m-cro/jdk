@@ -119,8 +119,14 @@ public:
 
   void delete_at(int index) {
     _values.at(index).release(_table_storage);
-    _hashes.delete_at(index);
-    _values.delete_at(index);
+    int last = _hashes.length() - 1;
+    assert(index >= 0 && index <= last, "index %d out of range [0, %d]", index, last);
+    if (index < last) {
+      _hashes.at_put(index, _hashes.at(last));
+      _values.at_put(index, _values.at(last));
+    }
+    _hashes.pop();
+    _values.pop();
   }
 
   void pop_norelease() {
