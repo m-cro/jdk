@@ -45,6 +45,7 @@
 #include "opto/rootnode.hpp"
 #include "opto/valuetypenode.hpp"
 #include "utilities/macros.hpp"
+#include "utilities/resizableHashTable.hpp"
 
 ConnectionGraph::ConnectionGraph(Compile * C, PhaseIterGVN *igvn, int invocation) :
   // If ReduceAllocationMerges is enabled we might call split_through_phi during
@@ -3280,7 +3281,7 @@ int ConnectionGraph::find_init_values_null(JavaObjectNode* pta, PhaseValues* pha
   }
   InitializeNode* ini = alloc->as_Allocate()->initialization();
   bool visited_bottom_offset = false;
-  GrowableArray<int> offsets_worklist;
+  ResizeableHashTable<int, bool, AnyObj::RESOURCE_AREA, mtCompiler> visited_offsets(16, 0x3fffffff);
   int new_edges = 0;
 
   // Check if an oop field's initializing value is recorded and add
@@ -3318,8 +3319,9 @@ int ConnectionGraph::find_init_values_null(JavaObjectNode* pta, PhaseValues* pha
 #endif
         continue;
       }
-      if (!offsets_worklist.contains(offset)) {
-        offsets_worklist.append(offset);
+      bool created = false;
+      visited_offsets.put_if_absent(offset, true, &created);
+      if (created) {
         Node* value = nullptr;
         if (ini != nullptr) {
           // StoreP::value_basic_type() == T_ADDRESS
@@ -5112,6 +5114,15 @@ void ConnectionGraph::split_unique_types(GrowableArray<Node*>& alloc_worklist,
   PhaseIterGVN  *igvn = _igvn;
   uint new_index_start = (uint) _compile->num_alias_types();
   VectorSet visited;
+  VectorSet in_alloc_worklist;
+  for (int i = 0; i < alloc_worklist.length(); i++) {
+    in_alloc_worklist.set(alloc_worklist.at(i)->_idx);
+  }
+  auto push_alloc_worklist = [&](Node* node) {
+    if (!in_alloc_worklist.test_set(node->_idx)) {
+      alloc_worklist.append(node);
+    }
+  };
   ideal_nodes.clear(); // Reset for use with set_map/get_map.
 
   //  Phase 1:  Process possible allocations from alloc_worklist.
@@ -5123,6 +5134,10 @@ void ConnectionGraph::split_unique_types(GrowableArray<Node*>& alloc_worklist,
   //
   while (alloc_worklist.length() != 0) {
     Node *n = alloc_worklist.pop();
+    in_alloc_worklist.remove(n->_idx);
+    if (n->is_AddP() && n->outcnt() == 0) {
+      continue; // May have been rendered dead by reduce_phi().
+    }
     uint ni = n->_idx;
     if (n->is_Call()) {
       CallNode *alloc = n->as_Call();
@@ -5248,9 +5263,9 @@ void ConnectionGraph::split_unique_types(GrowableArray<Node*>& alloc_worklist,
             Node* addp2 = find_second_addp(use, use->in(AddPNode::Base));
             if (addp2 != nullptr) {
               assert(alloc->is_AllocateArray(),"array allocation was expected");
-              alloc_worklist.append_if_missing(addp2);
+              push_alloc_worklist(addp2);
             }
-            alloc_worklist.append_if_missing(use);
+            push_alloc_worklist(use);
           }
         }
 
@@ -5265,9 +5280,9 @@ void ConnectionGraph::split_unique_types(GrowableArray<Node*>& alloc_worklist,
             Node* addp2 = find_second_addp(use, raw_result);
             if (addp2 != nullptr) {
               assert(alloc->is_AllocateArray(),"array allocation was expected");
-              alloc_worklist.append_if_missing(addp2);
+              push_alloc_worklist(addp2);
             }
-            alloc_worklist.append_if_missing(use);
+            push_alloc_worklist(use);
           } else if (use->is_MemBar()) {
             memnode_worklist.push(use);
           }
@@ -5304,7 +5319,11 @@ void ConnectionGraph::split_unique_types(GrowableArray<Node*>& alloc_worklist,
       // finishes. For now we just try to split out the SR inputs of the merge.
       Node* parent = n->in(1);
       if (PhiNode* phi = n->isa_Phi(); phi != nullptr && reducible_merges.member(phi)) {
-        reduce_phi(phi, alloc_worklist);
+        GrowableArray<Node*> phi_alloc_worklist;
+        reduce_phi(phi, phi_alloc_worklist);
+        for (int i = 0; i < phi_alloc_worklist.length(); i++) {
+          push_alloc_worklist(phi_alloc_worklist.at(i));
+        }
 #ifdef ASSERT
         if (VerifyReduceAllocationMerges) {
           reduced_merges.push(phi);
@@ -5381,15 +5400,15 @@ void ConnectionGraph::split_unique_types(GrowableArray<Node*>& alloc_worklist,
       } else if (use->is_AddP() && use->outcnt() > 0) { // No dead nodes
         Node* addp2 = find_second_addp(use, n);
         if (addp2 != nullptr) {
-          alloc_worklist.append_if_missing(addp2);
+          push_alloc_worklist(addp2);
         }
-        alloc_worklist.append_if_missing(use);
+        push_alloc_worklist(use);
       } else if (use->is_Phi() ||
                  use->is_CheckCastPP() ||
                  use->is_EncodeNarrowPtr() ||
                  use->is_DecodeNarrowPtr() ||
                  (use->is_ConstraintCast() && use->Opcode() == Op_CastPP)) {
-        alloc_worklist.append_if_missing(use);
+        push_alloc_worklist(use);
 #ifdef ASSERT
       } else if (use->is_Mem()) {
         assert(use->in(MemNode::Address) != n, "EA: missing allocation reference path");
