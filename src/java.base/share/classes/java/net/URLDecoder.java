@@ -29,6 +29,7 @@ import java.io.*;
 import java.nio.charset.Charset;
 import java.nio.charset.IllegalCharsetNameException;
 import java.nio.charset.UnsupportedCharsetException;
+import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.Objects;
 
@@ -170,62 +171,77 @@ public final class URLDecoder {
      */
     public static String decode(String s, Charset charset) {
         Objects.requireNonNull(charset, "Charset");
-        boolean needToChange = false;
         int numChars = s.length();
-        StringBuilder sb = new StringBuilder(numChars > 500 ? numChars / 2 : numChars);
-        int i = 0;
+        for (int i = 0; i < numChars; i++) {
+            char c = s.charAt(i);
+            if (c == '+' || c == '%') {
+                return decode(s, charset, numChars, i);
+            }
+        }
+        return s;
+    }
 
-        char c;
+    private static String decode(String s, Charset charset, int numChars, int i) {
+        StringBuilder sb = new StringBuilder(numChars > 500 ? numChars / 2 : numChars);
+        if (i > 0) {
+            sb.append(s, 0, i);
+        }
+
         byte[] bytes = null;
         while (i < numChars) {
-            c = s.charAt(i);
+            char c = s.charAt(i);
             switch (c) {
             case '+':
                 sb.append(' ');
                 i++;
-                needToChange = true;
                 break;
             case '%':
                 /*
                  * Starting with this instance of %, process all
                  * consecutive substrings of the form %xy. Each
                  * substring %xy will yield a byte. Convert all
-                 * consecutive  bytes obtained this way to whatever
+                 * consecutive bytes obtained this way to whatever
                  * character(s) they represent in the provided
                  * encoding.
                  */
-
                 try {
-
-                    // (numChars-i)/3 is an upper bound for the number
+                    // (numChars - i) / 3 is an upper bound for the number
                     // of remaining bytes
-                    if (bytes == null)
-                        bytes = new byte[(numChars-i)/3];
+                    if (bytes == null) {
+                        int maxBytes = (numChars - i) / 3;
+                        if (maxBytes == 0) {
+                            throw new IllegalArgumentException(
+                                "URLDecoder: Incomplete trailing escape (%) pattern");
+                        }
+                        bytes = new byte[Math.min(maxBytes, 256)];
+                    }
                     int pos = 0;
 
-                    while ( ((i+2) < numChars) &&
-                            (c=='%')) {
+                    while (((i + 2) < numChars) && (c == '%')) {
+                        if (pos == bytes.length) {
+                            bytes = growBytes(bytes, (numChars - i) / 3);
+                        }
                         int v = HexFormat.fromHexDigits(s, i + 1, i + 3);
                         bytes[pos++] = (byte) v;
-                        i+= 3;
-                        if (i < numChars)
+                        i += 3;
+                        if (i < numChars) {
                             c = s.charAt(i);
+                        }
                     }
 
                     // A trailing, incomplete byte encoding such as
                     // "%x" will cause an exception to be thrown
-
-                    if ((i < numChars) && (c=='%'))
+                    if ((i < numChars) && (c == '%')) {
                         throw new IllegalArgumentException(
-                         "URLDecoder: Incomplete trailing escape (%) pattern");
+                            "URLDecoder: Incomplete trailing escape (%) pattern");
+                    }
 
                     sb.append(new String(bytes, 0, pos, charset));
                 } catch (NumberFormatException e) {
                     throw new IllegalArgumentException(
-                    "URLDecoder: Illegal hex characters in escape (%) pattern - "
-                    + e.getMessage());
+                        "URLDecoder: Illegal hex characters in escape (%) pattern - "
+                        + e.getMessage());
                 }
-                needToChange = true;
                 break;
             default:
                 sb.append(c);
@@ -234,6 +250,10 @@ public final class URLDecoder {
             }
         }
 
-        return (needToChange? sb.toString() : s);
+        return sb.toString();
+    }
+
+    private static byte[] growBytes(byte[] bytes, int remaining) {
+        return Arrays.copyOf(bytes, bytes.length + Math.min(bytes.length, remaining));
     }
 }
