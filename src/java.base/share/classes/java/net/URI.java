@@ -2930,16 +2930,15 @@ public final class URI
         if (s.indexOf('%') < 0)
             return s;
 
-        StringBuilder sb = new StringBuilder(n);
-        ByteBuffer bb = ByteBuffer.allocate(n);
-        CharBuffer cb = CharBuffer.allocate(n);
-        CharsetDecoder dec = UTF_8.INSTANCE.newDecoder()
-            .onMalformedInput(CodingErrorAction.REPLACE)
-            .onUnmappableCharacter(CodingErrorAction.REPLACE);
+        StringBuilder sb = null;
+        ByteBuffer bb = null;
+        CharBuffer cb = null;
+        CharsetDecoder dec = null;
 
         // This is not horribly efficient, but it will do for now
         char c = s.charAt(0);
         boolean betweenBrackets = false;
+        int runStart = 0;
 
         for (int i = 0; i < n;) {
             assert c == s.charAt(i);    // Loop invariant
@@ -2949,15 +2948,33 @@ public final class URI
                 betweenBrackets = false;
             }
             if (c != '%' || (betweenBrackets && ignorePercentInBrackets)) {
-                sb.append(c);
                 if (++i >= n)
                     break;
                 c = s.charAt(i);
                 continue;
             }
+            if (sb == null) {
+                sb = new StringBuilder(n);
+                int cap = Math.min(Math.max(1, (n - i) / 3), 64);
+                bb = ByteBuffer.allocate(cap);
+                cb = CharBuffer.allocate(cap);
+                dec = UTF_8.INSTANCE.newDecoder()
+                    .onMalformedInput(CodingErrorAction.REPLACE)
+                    .onUnmappableCharacter(CodingErrorAction.REPLACE);
+            }
+            if (i > runStart) {
+                sb.append(s, runStart, i);
+            }
             bb.clear();
             for (;;) {
                 assert (n - i >= 2);
+                if (!bb.hasRemaining()) {
+                    int grow = Math.min(bb.capacity(), Math.max(1, (n - i) / 3));
+                    ByteBuffer nbb = ByteBuffer.allocate(bb.position() + grow);
+                    bb.flip();
+                    nbb.put(bb);
+                    bb = nbb;
+                }
                 bb.put(decode(s.charAt(++i), s.charAt(++i)));
                 if (++i >= n)
                     break;
@@ -2965,16 +2982,26 @@ public final class URI
                 if (c != '%')
                     break;
             }
+            runStart = i;
             bb.flip();
-            cb.clear();
+            if (cb.capacity() < bb.limit()) {
+                cb = CharBuffer.allocate(bb.limit());
+            } else {
+                cb.clear();
+            }
             dec.reset();
             CoderResult cr = dec.decode(bb, cb, true);
             assert cr.isUnderflow();
             cr = dec.flush(cb);
             assert cr.isUnderflow();
-            sb.append(cb.flip().toString());
+            cb.flip();
+            sb.append(cb.array(), 0, cb.limit());
         }
 
+        if (sb == null)
+            return s;
+        if (runStart < n)
+            sb.append(s, runStart, n);
         return sb.toString();
     }
 
@@ -3078,37 +3105,59 @@ public final class URI
             return start;
         }
 
-        // Scan forward from the given start position.  Stop at the first char
-        // in the err string (in which case -1 is returned), or the first char
-        // in the stop string (in which case the index of the preceding char is
-        // returned), or the end of the input string (in which case the length
-        // of the input string is returned).  May return the start position if
-        // nothing matches.
+        // Scan forward from the given start position.  Stop at '/', '?', or '#'
+        // (in which case -1 is returned), or at the stop char (in which case
+        // its index is returned), or the end of the input string (in which case
+        // end is returned).
         //
-        private int scan(int start, int end, String err, String stop) {
+        private int scanUntilBeforePathQueryOrFragment(int start, int end, char stop) {
             int p = start;
             while (p < end) {
                 char c = input.charAt(p);
-                if (err.indexOf(c) >= 0)
+                if (c == '/' || c == '?' || c == '#')
                     return -1;
-                if (stop.indexOf(c) >= 0)
+                if (c == stop)
                     break;
                 p++;
             }
             return p;
         }
 
-        // Scan forward from the given start position.  Stop at the first char
-        // in the stop string (in which case the index of the preceding char is
-        // returned), or the end of the input string (in which case the length
-        // of the input string is returned).  May return the start position if
+        // Scan forward from the given start position.  Stop at the stop char
+        // (in which case its index is returned), or the end of the input string
+        // (in which case end is returned).  May return the start position if
         // nothing matches.
         //
-        private int scan(int start, int end, String stop) {
+        private int scanUntil(int start, int end, char stop) {
+            int p = start;
+            while (p < end) {
+                if (input.charAt(p) == stop)
+                    break;
+                p++;
+            }
+            return p;
+        }
+
+        // Scan forward from the given start position until '/', '?', or '#'.
+        //
+        private int scanUntilPathQueryOrFragment(int start, int end) {
             int p = start;
             while (p < end) {
                 char c = input.charAt(p);
-                if (stop.indexOf(c) >= 0)
+                if (c == '/' || c == '?' || c == '#')
+                    break;
+                p++;
+            }
+            return p;
+        }
+
+        // Scan forward from the given start position until '?' or '#'.
+        //
+        private int scanUntilQueryOrFragment(int start, int end) {
+            int p = start;
+            while (p < end) {
+                char c = input.charAt(p);
+                if (c == '?' || c == '#')
                     break;
                 p++;
             }
@@ -3197,7 +3246,7 @@ public final class URI
         void parse(boolean rsa) throws URISyntaxException {
             requireServerAuthority = rsa;
             int n = input.length();
-            int p = scan(0, n, "/?#", ":");
+            int p = scanUntilBeforePathQueryOrFragment(0, n, ':');
             if ((p >= 0) && at(p, n, ':')) {
                 if (p == 0)
                     failExpecting("scheme name", 0);
@@ -3209,7 +3258,7 @@ public final class URI
                     p = parseHierarchical(p, n);
                 } else {
                     // opaque; need to create the schemeSpecificPart
-                    int q = scan(p, n, "#");
+                    int q = scanUntil(p, n, '#');
                     if (q <= p)
                         failExpecting("scheme-specific part", p);
                     checkChars(p, q, L_URIC, H_URIC, "opaque part");
@@ -3248,7 +3297,7 @@ public final class URI
             int p = start;
             if (at(p, n, '/') && at(p + 1, n, '/')) {
                 p += 2;
-                int q = scan(p, n, "/?#");
+                int q = scanUntilPathQueryOrFragment(p, n);
                 if (q > p) {
                     p = parseAuthority(p, q);
                 } else if (q < n) {
@@ -3257,13 +3306,13 @@ public final class URI
                 } else
                     failExpecting("authority", p);
             }
-            int q = scan(p, n, "?#"); // DEVIATION: May be empty
+            int q = scanUntilQueryOrFragment(p, n); // DEVIATION: May be empty
             checkChars(p, q, L_PATH, H_PATH, "path");
             path = input.substring(p, q);
             p = q;
             if (at(p, n, '?')) {
                 p++;
-                q = scan(p, n, "#");
+                q = scanUntil(p, n, '#');
                 checkChars(p, q, L_URIC, H_URIC, "query");
                 query = input.substring(p, q);
                 p = q;
@@ -3291,7 +3340,7 @@ public final class URI
             boolean regChars;
             boolean skipParseException;
 
-            if (scan(p, n, "]") > p) {
+            if (scanUntil(p, n, ']') > p) {
                 // contains a literal IPv6 address, therefore % is allowed
                 serverChars = (scan(p, n, L_SERVER_PERCENT, H_SERVER_PERCENT) == n);
             } else {
@@ -3371,7 +3420,7 @@ public final class URI
             int q;
 
             // userinfo
-            q = scan(p, n, "/?#", "@");
+            q = scanUntilBeforePathQueryOrFragment(p, n, '@');
             if ((q >= p) && at(q, n, '@')) {
                 checkChars(p, q, L_USERINFO, H_USERINFO, "user info");
                 userInfo = input.substring(p, q);
@@ -3382,10 +3431,10 @@ public final class URI
             if (at(p, n, '[')) {
                 // DEVIATION from RFC2396: Support IPv6 addresses, per RFC2732
                 p++;
-                q = scan(p, n, "/?#", "]");
+                q = scanUntilBeforePathQueryOrFragment(p, n, ']');
                 if ((q > p) && at(q, n, ']')) {
                     // look for a "%" scope id
-                    int r = scan (p, q, "%");
+                    int r = scanUntil(p, q, '%');
                     if (r > p) {
                         parseIPv6Reference(p, r);
                         if (r+1 == q) {
@@ -3411,7 +3460,7 @@ public final class URI
             // port
             if (at(p, n, ':')) {
                 p++;
-                q = scan(p, n, "/");
+                q = scanUntil(p, n, '/');
                 if (q > p) {
                     checkChars(p, q, L_DIGIT, H_DIGIT, "port number");
                     try {
