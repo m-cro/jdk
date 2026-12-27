@@ -254,6 +254,130 @@ static const uint8_t _decodeBlock_fromBase64URLForSIMD[128] = {
 };
 
 
+// Two-Way (Crochemore-Perrin) string search fallback for string_indexof_linear.
+// Runs in O(n + m) time and O(1) extra space.
+template <typename NeedleT>
+static int twoway_max_suffix(const NeedleT* needle, int m, bool reverse_order, int* out_period) {
+  int ms = -1;
+  int j = 0;
+  int k = 1;
+  int p = 1;
+  while (j + k < m) {
+    uint32_t a = needle[j + k];
+    uint32_t b = needle[ms + k];
+    bool lt = reverse_order ? (a > b) : (a < b);
+    if (lt) {
+      j += k;
+      k = 1;
+      p = j - ms;
+    } else if (a == b) {
+      if (k != p) {
+        ++k;
+      } else {
+        j += p;
+        k = 1;
+      }
+    } else {
+      ms = j;
+      j = ms + 1;
+      k = 1;
+      p = 1;
+    }
+  }
+  *out_period = p;
+  return ms;
+}
+
+template <typename HaystackT, typename NeedleT>
+static int string_indexof_twoway_impl(const HaystackT* haystack, int m,
+                                      const NeedleT* needle, int n) {
+  if (m <= 0) {
+    return 0;
+  }
+  if (n < m) {
+    return -1;
+  }
+  int p1 = 0;
+  int p2 = 0;
+  int ms1 = twoway_max_suffix(needle, m, false, &p1);
+  int ms2 = twoway_max_suffix(needle, m, true, &p2);
+  int ell, p;
+  if (ms1 > ms2) {
+    ell = ms1;
+    p = p1;
+  } else {
+    ell = ms2;
+    p = p2;
+  }
+
+  bool is_periodic = true;
+  for (int i = 0; i <= ell; ++i) {
+    if (needle[i] != needle[i + p]) {
+      is_periodic = false;
+      break;
+    }
+  }
+
+  int j = 0;
+  if (is_periodic) {
+    int memory = -1;
+    while (j <= n - m) {
+      int i = (ell > memory) ? (ell + 1) : (memory + 1);
+      while (i < m && needle[i] == haystack[j + i]) {
+        ++i;
+      }
+      if (i >= m) {
+        i = ell;
+        while (i > memory && needle[i] == haystack[j + i]) {
+          --i;
+        }
+        if (i <= memory) {
+          return j;
+        }
+        j += p;
+        memory = m - p - 1;
+      } else {
+        j += (i - ell);
+        memory = -1;
+      }
+    }
+  } else {
+    p = (ell + 1 > m - ell - 1 ? ell + 1 : m - ell - 1) + 1;
+    while (j <= n - m) {
+      int i = ell + 1;
+      while (i < m && needle[i] == haystack[j + i]) {
+        ++i;
+      }
+      if (i >= m) {
+        i = ell;
+        while (i >= 0 && needle[i] == haystack[j + i]) {
+          --i;
+        }
+        if (i < 0) {
+          return j;
+        }
+        j += p;
+      } else {
+        j += (i - ell);
+      }
+    }
+  }
+  return -1;
+}
+
+static int string_indexof_twoway_ll(const uint8_t* str2, int cnt1, const uint8_t* str1, int cnt2) {
+  return string_indexof_twoway_impl<uint8_t, uint8_t>(str2, cnt1, str1, cnt2);
+}
+
+static int string_indexof_twoway_uu(const uint16_t* str2, int cnt1, const uint16_t* str1, int cnt2) {
+  return string_indexof_twoway_impl<uint16_t, uint16_t>(str2, cnt1, str1, cnt2);
+}
+
+static int string_indexof_twoway_ul(const uint16_t* str2, int cnt1, const uint8_t* str1, int cnt2) {
+  return string_indexof_twoway_impl<uint16_t, uint8_t>(str2, cnt1, str1, cnt2);
+}
+
+
 // Stub Code definitions
 
 class StubGenerator: public StubCodeGenerator {
@@ -11534,6 +11658,15 @@ class StubGenerator: public StubCodeGenerator {
     Register ch1 = rscratch1, ch2 = rscratch2, first = tmp3;
 
     __ push(spilled_regs, sp);
+
+    // The NEON path saves only 128 bits per register. Keep the existing
+    // search on SVE, where callers can have live scalable vectors and predicates.
+    Label L_NEON_ENTRY;
+    if (UseSVE == 0) {
+      __ cmp(cnt1, (u1)16);
+      __ br(__ GE, L_NEON_ENTRY);
+    }
+
     Label L_LOOP, L_LOOP_PROCEED, L_SMALL, L_HAS_ZERO,
         L_HAS_ZERO_LOOP, L_CMP_LOOP, L_CMP_LOOP_NOMATCH, L_SMALL_PROCEED,
         L_SMALL_HAS_ZERO_LOOP, L_SMALL_CMP_LOOP_NOMATCH, L_SMALL_CMP_LOOP,
@@ -11784,6 +11917,252 @@ class StubGenerator: public StubCodeGenerator {
     __ BIND(DONE);
       __ pop(spilled_regs, sp);
       __ ret(lr);
+
+    if (UseSVE == 0) {
+      __ BIND(L_NEON_ENTRY);
+      // C2 only declares r0-r4, v0-v1, rscratch1-2, cr, and tmp1-tmp6 killed.
+      // Preserve r19, r24-r26 and v2-v7 on the NEON fast path; the cold
+      // Two-Way fallback additionally preserves r5-r17 and v8-v31.
+      RegSet neon_gpr_spilled = RegSet::of(r19, r24, r25, r26);
+      Register limit = r19, budget = r20, last_off = r21, cand_mask = r22;
+      Register cand_pos = r23, rem_verify = r24, str2_ptr = r25, str1_ptr = r26;
+
+      const int chars_per_vec = str2_isL ? 16 : 8;
+      const int verify_chars  = str1_isL ? 16 : 8;
+      const int verify_str1_bytes = verify_chars << str1_chr_shift;
+      const int verify_str2_bytes = verify_chars << str2_chr_shift;
+      const bool is_ul = str1_isL && !str2_isL;
+
+      Label L_neon_vec_loop_check, L_neon_vec_loop, L_neon_cand_loop;
+      Label L_neon_tail_loop, L_neon_tail_check, L_neon_tail_next;
+      Label L_neon_verify, L_neon_verify_loop, L_neon_verify_tail, L_neon_verify_fail;
+      Label L_neon_verify_match, L_neon_twoway, L_neon_nomatch, L_neon_done;
+
+      __ push(neon_gpr_spilled, sp);
+      __ sub(sp, sp, 96);
+      __ stpq(v2, v3, Address(sp, 0));
+      __ stpq(v4, v5, Address(sp, 32));
+      __ stpq(v6, v7, Address(sp, 64));
+
+      __ mov(result, zr);
+      __ movw(cnt1, cnt1);
+      __ movw(cnt2, cnt2);
+      __ subs(limit, cnt2, cnt1);
+      __ br(__ LT, L_neon_nomatch);
+
+      // Budget of 2 * cnt2 verified characters guarantees O(n + m) worst case.
+      __ lsl(budget, cnt2, 1);
+
+      // Broadcast first and last pattern characters.
+      __ sub(rscratch2, cnt1, 1);
+      if (str1_isL) {
+        __ ldrb(rscratch1, Address(str1));
+        __ ldrb(rscratch2, Address(str1, rscratch2));
+      } else {
+        __ ldrh(rscratch1, Address(str1));
+        __ ldrh(rscratch2, Address(str1, rscratch2, Address::lsl(1)));
+      }
+      if (str2_isL) {
+        __ dup(v0, __ T16B, rscratch1);
+        __ dup(v1, __ T16B, rscratch2);
+      } else {
+        __ dup(v0, __ T8H, rscratch1);
+        __ dup(v1, __ T8H, rscratch2);
+      }
+      if (is_ul) {
+        __ eor(v6, __ T16B, v6, v6); // zero vector for Latin-1 -> UTF-16 widening
+      }
+
+      // Byte offset of the last pattern character inside str2.
+      __ sub(last_off, cnt1, 1);
+      if (str2_chr_shift > 0) {
+        __ lsl(last_off, last_off, str2_chr_shift);
+      }
+
+      __ BIND(L_neon_vec_loop_check);
+      __ add(rscratch1, result, chars_per_vec - 1);
+      __ cmp(rscratch1, limit);
+      __ br(__ GT, L_neon_tail_loop);
+
+      __ align(OptoLoopAlignment);
+      __ BIND(L_neon_vec_loop);
+      __ add(str2_ptr, str2, result, Assembler::LSL, str2_chr_shift);
+      __ ld1(v2, __ T16B, Address(str2_ptr));
+      __ add(str2_ptr, str2_ptr, last_off);
+      __ ld1(v3, __ T16B, Address(str2_ptr));
+
+      Assembler::SIMD_Arrangement cmp_arr = str2_isL ? __ T16B : __ T8H;
+      __ cm(Assembler::EQ, v4, cmp_arr, v2, v0);
+      __ cm(Assembler::EQ, v5, cmp_arr, v3, v1);
+      __ andr(v4, __ T16B, v4, v5);
+
+      if (str2_isL) {
+        // shrn v4.8b, v4.8h, #4 -> 4-bit nibble mask per byte match.
+        __ emit_int32(0x0f0c8400 | (v4->encoding() << 5) | v4->encoding());
+      } else {
+        // xtn v4.8b, v4.8h -> 8-bit byte mask per UTF-16 char match.
+        __ xtn(v4, __ T8B, v4, __ T8H);
+      }
+      __ umov(cand_mask, v4, __ D, 0);
+      __ cbnz(cand_mask, L_neon_cand_loop);
+
+      __ add(result, result, chars_per_vec);
+      __ add(rscratch1, result, chars_per_vec - 1);
+      __ cmp(rscratch1, limit);
+      __ br(__ LE, L_neon_vec_loop);
+      __ b(L_neon_tail_loop);
+
+      __ BIND(L_neon_cand_loop);
+      __ rbit(rscratch1, cand_mask);
+      __ clz(rscratch1, rscratch1);
+      __ mov(rscratch2, str2_isL ? 0xF : 0xFF);
+      __ lslv(rscratch2, rscratch2, rscratch1);
+      __ bic(cand_mask, cand_mask, rscratch2);
+      __ lsr(cand_pos, rscratch1, str2_isL ? 2 : 3);
+      __ add(cand_pos, result, cand_pos);
+
+      __ BIND(L_neon_verify);
+      __ sub(rem_verify, cnt1, verify_chars);
+      __ mov(str1_ptr, str1);
+      __ add(str2_ptr, str2, cand_pos, Assembler::LSL, str2_chr_shift);
+
+      __ BIND(L_neon_verify_loop);
+      __ ld1(v4, __ T16B, Address(__ post(str1_ptr, verify_str1_bytes)));
+      if (is_ul) {
+        __ zip1(v5, __ T16B, v4, v6);
+        __ zip2(v7, __ T16B, v4, v6);
+        __ ld1(v2, v3, __ T16B, Address(__ post(str2_ptr, verify_str2_bytes)));
+        __ eor(v2, __ T16B, v2, v5);
+        __ eor(v3, __ T16B, v3, v7);
+        __ orr(v2, __ T16B, v2, v3);
+      } else {
+        __ ld1(v2, __ T16B, Address(__ post(str2_ptr, verify_str2_bytes)));
+        __ eor(v2, __ T16B, v2, v4);
+      }
+      __ umov(rscratch1, v2, __ D, 0);
+      __ umov(rscratch2, v2, __ D, 1);
+      __ orr(rscratch1, rscratch1, rscratch2);
+      __ cbnz(rscratch1, L_neon_verify_fail);
+
+      __ subs(rem_verify, rem_verify, verify_chars);
+      __ br(__ LT, L_neon_verify_tail);
+      __ subs(budget, budget, verify_chars);
+      __ br(__ LE, L_neon_twoway);
+      __ b(L_neon_verify_loop);
+
+      __ BIND(L_neon_verify_tail);
+      __ cmn(rem_verify, (u1)verify_chars);
+      __ br(__ EQ, L_neon_verify_match);
+      __ subs(budget, budget, verify_chars);
+      __ br(__ LE, L_neon_twoway);
+
+      // Compare the final verify_chars slice (safe because cnt1 >= 16 >= verify_chars).
+      __ sub(rem_verify, cnt1, verify_chars);
+      __ add(str1_ptr, str1, rem_verify, Assembler::LSL, str1_chr_shift);
+      __ add(str2_ptr, cand_pos, rem_verify);
+      __ add(str2_ptr, str2, str2_ptr, Assembler::LSL, str2_chr_shift);
+      __ ld1(v4, __ T16B, Address(str1_ptr));
+      if (is_ul) {
+        __ zip1(v5, __ T16B, v4, v6);
+        __ zip2(v7, __ T16B, v4, v6);
+        __ ld1(v2, v3, __ T16B, Address(str2_ptr));
+        __ eor(v2, __ T16B, v2, v5);
+        __ eor(v3, __ T16B, v3, v7);
+        __ orr(v2, __ T16B, v2, v3);
+      } else {
+        __ ld1(v2, __ T16B, Address(str2_ptr));
+        __ eor(v2, __ T16B, v2, v4);
+      }
+      __ umov(rscratch1, v2, __ D, 0);
+      __ umov(rscratch2, v2, __ D, 1);
+      __ orr(rscratch1, rscratch1, rscratch2);
+      __ cbnz(rscratch1, L_neon_verify_fail);
+
+      __ BIND(L_neon_verify_match);
+      __ mov(result, cand_pos);
+      __ b(L_neon_done);
+
+      __ BIND(L_neon_verify_fail);
+      __ subs(budget, budget, verify_chars);
+      __ br(__ LE, L_neon_twoway);
+      __ cbnz(cand_mask, L_neon_cand_loop);
+      __ add(rscratch1, result, chars_per_vec - 1);
+      __ cmp(rscratch1, limit);
+      __ br(__ GT, L_neon_tail_next);
+      __ add(result, result, chars_per_vec);
+      __ b(L_neon_vec_loop_check);
+
+      __ BIND(L_neon_tail_loop);
+      __ mov(cand_mask, zr);
+      __ BIND(L_neon_tail_check);
+      __ cmp(result, limit);
+      __ br(__ GT, L_neon_nomatch);
+      __ add(str2_ptr, str2, result, Assembler::LSL, str2_chr_shift);
+      if (str2_isL) {
+        __ ldrb(rscratch1, Address(str2_ptr));
+        __ umov(rscratch2, v0, __ B, 0);
+      } else {
+        __ ldrh(rscratch1, Address(str2_ptr));
+        __ umov(rscratch2, v0, __ H, 0);
+      }
+      __ cmp(rscratch1, rscratch2);
+      __ br(__ NE, L_neon_tail_next);
+      if (str2_isL) {
+        __ ldrb(rscratch1, Address(str2_ptr, last_off));
+        __ umov(rscratch2, v1, __ B, 0);
+      } else {
+        __ ldrh(rscratch1, Address(str2_ptr, last_off));
+        __ umov(rscratch2, v1, __ H, 0);
+      }
+      __ cmp(rscratch1, rscratch2);
+      __ br(__ NE, L_neon_tail_next);
+      __ mov(cand_pos, result);
+      __ b(L_neon_verify);
+      __ BIND(L_neon_tail_next);
+      __ add(result, result, 1);
+      __ b(L_neon_tail_check);
+
+      __ BIND(L_neon_twoway);
+      {
+        RegSet twoway_spilled = RegSet::range(r5, r17) + r19; // 14 regs = 112B (16B aligned)
+        address twoway_fn = is_ul
+            ? CAST_FROM_FN_PTR(address, string_indexof_twoway_ul)
+            : (str2_isL
+                ? CAST_FROM_FN_PTR(address, string_indexof_twoway_ll)
+                : CAST_FROM_FN_PTR(address, string_indexof_twoway_uu));
+        __ enter();
+        __ push(twoway_spilled, sp);
+        __ sub(sp, sp, 384);
+        for (int i = 0; i < 12; ++i) {
+          __ stpq(as_FloatRegister(8 + 2 * i), as_FloatRegister(9 + 2 * i), Address(sp, i * 32));
+        }
+        __ mov(c_rarg0, str2);
+        __ movw(c_rarg1, cnt1);
+        __ mov(c_rarg2, str1);
+        __ movw(c_rarg3, cnt2);
+        __ lea(rscratch1, RuntimeAddress(twoway_fn));
+        __ blr(rscratch1);
+        __ sxtw(result, result);
+        for (int i = 11; i >= 0; --i) {
+          __ ldpq(as_FloatRegister(8 + 2 * i), as_FloatRegister(9 + 2 * i), Address(sp, i * 32));
+        }
+        __ add(sp, sp, 384);
+        __ pop(twoway_spilled, sp);
+        __ leave();
+        __ b(L_neon_done);
+      }
+
+      __ BIND(L_neon_nomatch);
+      __ mov(result, -1);
+
+      __ BIND(L_neon_done);
+      __ ldpq(v6, v7, Address(sp, 64));
+      __ ldpq(v4, v5, Address(sp, 32));
+      __ ldpq(v2, v3, Address(sp, 0));
+      __ add(sp, sp, 96);
+      __ pop(neon_gpr_spilled, sp);
+      __ b(DONE);
+    }
 
     // record the stub entry and end
     store_archive_data(stub_id, entry, __ pc());
@@ -14119,6 +14498,9 @@ class StubGenerator: public StubCodeGenerator {
     ADD(_decodeBlock_fromBase64ForSIMD);
     ADD(_decodeBlock_fromBase64URLForSIMD);
 #undef ADD
+    external_addresses.append(CAST_FROM_FN_PTR(address, string_indexof_twoway_ll));
+    external_addresses.append(CAST_FROM_FN_PTR(address, string_indexof_twoway_uu));
+    external_addresses.append(CAST_FROM_FN_PTR(address, string_indexof_twoway_ul));
   }
 #endif // INCLUDE_CDS
 }; // end class declaration
