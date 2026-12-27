@@ -3292,14 +3292,9 @@ instruct vcvtDtoI_neon(vReg dst, vReg src) %{
   effect(TEMP_DEF dst);
   format %{ "vcvtDtoI_neon $dst, $src\t# 2D to 2S/2I" %}
   ins_encode %{
-    // 2D to 2S/2I
-    __ ins($dst$$FloatRegister, __ D, $src$$FloatRegister, 0, 1);
-    // We can't use fcvtzs(vector, integer) instruction here because we need
-    // saturation arithmetic. See JDK-8276151.
-    __ fcvtzdw(rscratch1, $src$$FloatRegister);
-    __ fcvtzdw(rscratch2, $dst$$FloatRegister);
-    __ fmovs($dst$$FloatRegister, rscratch1);
-    __ mov($dst$$FloatRegister, __ S, 1, rscratch2);
+    // 2D to 2S/2I. fcvtzs saturates to long, then sqxtn saturates to int. See JDK-8276151.
+    __ fcvtzs($dst$$FloatRegister, __ T2D, $src$$FloatRegister);
+    __ sqxtn($dst$$FloatRegister, __ T2S, $dst$$FloatRegister, __ T2D);
     if (Matcher::vector_element_basic_type(this) == T_SHORT) {
       __ neon_vector_narrow($dst$$FloatRegister, T_SHORT,
                             $dst$$FloatRegister, T_INT, 8);
