@@ -90,8 +90,6 @@ import java.time.temporal.TemporalUnit;
 import java.time.temporal.UnsupportedTemporalTypeException;
 import java.util.List;
 import java.util.Objects;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 /**
  * A time-based amount of time, such as '34.5 seconds'.
@@ -187,14 +185,11 @@ public final /*value*/ class Duration
      */
     private static final BigInteger BI_NANOS_PER_SECOND = BigInteger.valueOf(NANOS_PER_SECOND);
     /**
-     * The pattern for parsing.
+     * Powers of ten for scaling fractional seconds to nanoseconds.
      */
-    private static class Lazy {
-        static final Pattern PATTERN =
-            Pattern.compile("([-+]?)P(?:([-+]?[0-9]+)D)?" +
-                    "(T(?:([-+]?[0-9]+)H)?(?:([-+]?[0-9]+)M)?(?:([-+]?[0-9]+)(?:[.,]([0-9]{0,9}))?S)?)?",
-                    Pattern.CASE_INSENSITIVE);
-    }
+    private static final int[] POW10 = {
+        1, 10, 100, 1_000, 10_000, 100_000, 1_000_000, 10_000_000, 100_000_000
+    };
 
     /**
      * @serial The number of seconds in the duration.
@@ -428,42 +423,136 @@ public final /*value*/ class Duration
      */
     public static Duration parse(CharSequence text) {
         Objects.requireNonNull(text, "text");
-        Matcher matcher = Lazy.PATTERN.matcher(text);
-        if (matcher.matches()) {
-            // check for letter T but no time sections
-            if (!charMatch(text, matcher.start(3), matcher.end(3), 'T')) {
-                boolean negate = charMatch(text, matcher.start(1), matcher.end(1), '-');
+        int len = text.length();
+        int pos = 0;
+        boolean negate = false;
+        if (pos < len) {
+            char c = text.charAt(pos);
+            if (c == '-' || c == '+') {
+                negate = (c == '-');
+                pos++;
+            }
+        }
+        if (pos >= len || !isAsciiChar(text.charAt(pos), 'P', 'p')) {
+            throw new DateTimeParseException("Text cannot be parsed to a Duration", text, 0);
+        }
+        pos++;
+        if (pos >= len) {
+            throw new DateTimeParseException("Text cannot be parsed to a Duration", text, 0);
+        }
 
-                int dayStart = matcher.start(2), dayEnd = matcher.end(2);
-                int hourStart = matcher.start(4), hourEnd = matcher.end(4);
-                int minuteStart = matcher.start(5), minuteEnd = matcher.end(5);
-                int secondStart = matcher.start(6), secondEnd = matcher.end(6);
-                int fractionStart = matcher.start(7), fractionEnd = matcher.end(7);
+        int dayStart = -1, dayEnd = -1;
+        int hourStart = -1, hourEnd = -1;
+        int minuteStart = -1, minuteEnd = -1;
+        int secondStart = -1, secondEnd = -1;
+        int fracStart = -1, fracEnd = -1;
 
-                if (dayStart >= 0 || hourStart >= 0 || minuteStart >= 0 || secondStart >= 0) {
-                    long daysAsSecs = parseNumber(text, dayStart, dayEnd, SECONDS_PER_DAY, "days");
-                    long hoursAsSecs = parseNumber(text, hourStart, hourEnd, SECONDS_PER_HOUR, "hours");
-                    long minsAsSecs = parseNumber(text, minuteStart, minuteEnd, SECONDS_PER_MINUTE, "minutes");
-                    long seconds = parseNumber(text, secondStart, secondEnd, 1, "seconds");
-                    boolean negativeSecs = secondStart >= 0 && text.charAt(secondStart) == '-';
-                    int nanos = parseFraction(text, fractionStart, fractionEnd, negativeSecs ? -1 : 1);
-                    try {
-                        return create(negate, daysAsSecs, hoursAsSecs, minsAsSecs, seconds, nanos);
-                    } catch (ArithmeticException ex) {
-                        throw new DateTimeParseException("Text cannot be parsed to a Duration: overflow", text, 0, ex);
+        if (!isAsciiChar(text.charAt(pos), 'T', 't')) {
+            dayStart = pos;
+            pos = scanNumber(text, pos, len);
+            dayEnd = pos;
+            if (dayEnd < 0 || pos >= len || !isAsciiChar(text.charAt(pos), 'D', 'd')) {
+                throw new DateTimeParseException("Text cannot be parsed to a Duration", text, 0);
+            }
+            pos++;
+        }
+
+        if (pos < len) {
+            if (!isAsciiChar(text.charAt(pos), 'T', 't')) {
+                throw new DateTimeParseException("Text cannot be parsed to a Duration", text, 0);
+            }
+            pos++;
+            // reject T or t without a time component
+            if (pos >= len) {
+                throw new DateTimeParseException("Text cannot be parsed to a Duration", text, 0);
+            }
+            int stage = 0; // 0: before H, 1: after H, 2: after M, 3: after S
+            while (pos < len) {
+                int numStart = pos;
+                int numEnd = scanNumber(text, pos, len);
+                if (numEnd < 0 || numEnd >= len) {
+                    throw new DateTimeParseException("Text cannot be parsed to a Duration", text, 0);
+                }
+                char ch = text.charAt(numEnd);
+                if (stage < 1 && isAsciiChar(ch, 'H', 'h')) {
+                    hourStart = numStart;
+                    hourEnd = numEnd;
+                    stage = 1;
+                    pos = numEnd + 1;
+                } else if (stage < 2 && isAsciiChar(ch, 'M', 'm')) {
+                    minuteStart = numStart;
+                    minuteEnd = numEnd;
+                    stage = 2;
+                    pos = numEnd + 1;
+                } else if (stage < 3) {
+                    secondStart = numStart;
+                    secondEnd = numEnd;
+                    pos = numEnd;
+                    if (ch == '.' || ch == ',') {
+                        pos++;
+                        fracStart = pos;
+                        int maxFrac = Math.min(len, pos + 9);
+                        while (pos < maxFrac) {
+                            char fc = text.charAt(pos);
+                            if (fc < '0' || fc > '9') {
+                                break;
+                            }
+                            pos++;
+                        }
+                        fracEnd = pos;
                     }
+                    if (pos >= len || !isAsciiChar(text.charAt(pos), 'S', 's')) {
+                        throw new DateTimeParseException("Text cannot be parsed to a Duration", text, 0);
+                    }
+                    pos++;
+                    stage = 3;
+                    break;
+                } else {
+                    throw new DateTimeParseException("Text cannot be parsed to a Duration", text, 0);
                 }
             }
         }
-        throw new DateTimeParseException("Text cannot be parsed to a Duration", text, 0);
+
+        if (pos != len || (dayStart < 0 && hourStart < 0 && minuteStart < 0 && secondStart < 0)) {
+            throw new DateTimeParseException("Text cannot be parsed to a Duration", text, 0);
+        }
+
+        long daysAsSecs = parseNumber(text, dayStart, dayEnd, SECONDS_PER_DAY, "days");
+        long hoursAsSecs = parseNumber(text, hourStart, hourEnd, SECONDS_PER_HOUR, "hours");
+        long minsAsSecs = parseNumber(text, minuteStart, minuteEnd, SECONDS_PER_MINUTE, "minutes");
+        long seconds = parseNumber(text, secondStart, secondEnd, 1, "seconds");
+        boolean negativeSecs = secondStart >= 0 && text.charAt(secondStart) == '-';
+        int nanos = parseFraction(text, fracStart, fracEnd, negativeSecs ? -1 : 1);
+        try {
+            return create(negate, daysAsSecs, hoursAsSecs, minsAsSecs, seconds, nanos);
+        } catch (ArithmeticException ex) {
+            throw new DateTimeParseException("Text cannot be parsed to a Duration: overflow", text, 0, ex);
+        }
     }
 
-    private static boolean charMatch(CharSequence text, int start, int end, char c) {
-        return (start >= 0 && end == start + 1 && text.charAt(start) == c);
+    private static boolean isAsciiChar(char c, char upper, char lower) {
+        return c == upper || c == lower;
+    }
+
+    private static int scanNumber(CharSequence text, int pos, int len) {
+        if (pos < len) {
+            char c = text.charAt(pos);
+            if (c == '-' || c == '+') {
+                pos++;
+            }
+        }
+        int digitsStart = pos;
+        while (pos < len) {
+            char c = text.charAt(pos);
+            if (c < '0' || c > '9') {
+                break;
+            }
+            pos++;
+        }
+        return pos > digitsStart ? pos : -1;
     }
 
     private static long parseNumber(CharSequence text, int start, int end, int multiplier, String errorText) {
-        // regex limits to [-+]?[0-9]+
         if (start < 0 || end < 0) {
             return 0;
         }
@@ -476,22 +565,14 @@ public final /*value*/ class Duration
     }
 
     private static int parseFraction(CharSequence text, int start, int end, int negate) {
-        // regex limits to [0-9]{0,9}
         if (start < 0 || end < 0 || end - start == 0) {
             return 0;
         }
-        try {
-            int fraction = Integer.parseInt(text, start, end, 10);
-
-            // for number strings smaller than 9 digits, interpret as if there
-            // were trailing zeros
-            for (int i = end - start; i < 9; i++) {
-                fraction *= 10;
-            }
-            return fraction * negate;
-        } catch (NumberFormatException | ArithmeticException ex) {
-            throw new DateTimeParseException("Text cannot be parsed to a Duration: fraction", text, 0, ex);
+        int fraction = 0;
+        for (int i = start; i < end; i++) {
+            fraction = fraction * 10 + (text.charAt(i) - '0');
         }
+        return fraction * POW10[9 - (end - start)] * negate;
     }
 
     private static Duration create(boolean negate, long daysAsSecs, long hoursAsSecs, long minsAsSecs, long secs, int nanos) {
