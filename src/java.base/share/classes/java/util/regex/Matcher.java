@@ -846,15 +846,34 @@ public final class Matcher implements MatchResult {
      * @since 1.5
      */
     public static String quoteReplacement(String s) {
-        if ((s.indexOf('\\') == -1) && (s.indexOf('$') == -1))
-            return s;
-        StringBuilder sb = new StringBuilder();
-        for (int i=0; i<s.length(); i++) {
+        int len = s.length();
+        int i = 0;
+        for (; i < len; i++) {
             char c = s.charAt(i);
             if (c == '\\' || c == '$') {
-                sb.append('\\');
+                break;
             }
-            sb.append(c);
+        }
+        if (i == len) {
+            return s;
+        }
+        int cap = len + 16;
+        StringBuilder sb = new StringBuilder(cap >= 0 ? cap : len);
+        sb.append(s, 0, i);
+        while (i < len) {
+            char c = s.charAt(i);
+            sb.append('\\').append(c);
+            int runStart = ++i;
+            while (i < len) {
+                c = s.charAt(i);
+                if (c == '\\' || c == '$') {
+                    break;
+                }
+                i++;
+            }
+            if (i > runStart) {
+                sb.append(s, runStart, i);
+            }
         }
         return sb.toString();
     }
@@ -1055,21 +1074,36 @@ public final class Matcher implements MatchResult {
     private void appendExpandedReplacement(Appendable app, String replacement) {
         try {
             int cursor = 0;
-            while (cursor < replacement.length()) {
+            int len = replacement.length();
+            while (cursor < len) {
+                int runStart = cursor;
+                while (cursor < len) {
+                    char c = replacement.charAt(cursor);
+                    if (c == '\\' || c == '$') {
+                        break;
+                    }
+                    cursor++;
+                }
+                if (cursor > runStart) {
+                    app.append(replacement, runStart, cursor);
+                    if (cursor == len) {
+                        break;
+                    }
+                }
                 char nextChar = replacement.charAt(cursor);
                 if (nextChar == '\\') {
                     cursor++;
-                    if (cursor == replacement.length())
+                    if (cursor == len)
                         throw new IllegalArgumentException(
                                 "character to be escaped is missing");
                     nextChar = replacement.charAt(cursor);
                     app.append(nextChar);
                     cursor++;
-                } else if (nextChar == '$') {
-                    // Skip past $
+                } else {
+                    // nextChar == '$': Skip past $
                     cursor++;
                     // Throw IAE if this "$" is the last character in replacement
-                    if (cursor == replacement.length())
+                    if (cursor == len)
                         throw new IllegalArgumentException(
                                 "Illegal group reference: group index is missing");
                     nextChar = replacement.charAt(cursor);
@@ -1077,7 +1111,7 @@ public final class Matcher implements MatchResult {
                     if (nextChar == '{') {
                         cursor++;
                         int begin = cursor;
-                        while (cursor < replacement.length()) {
+                        while (cursor < len) {
                             nextChar = replacement.charAt(cursor);
                             if (ASCII.isLower(nextChar) ||
                                     ASCII.isUpper(nextChar) ||
@@ -1112,18 +1146,15 @@ public final class Matcher implements MatchResult {
                                     "Illegal group reference");
                         cursor++;
                         // Capture the largest legal group string
-                        boolean done = false;
-                        while (!done) {
-                            if (cursor >= replacement.length()) {
-                                break;
-                            }
+                        int groupCount = groupCount();
+                        while (cursor < len) {
                             int nextDigit = replacement.charAt(cursor) - '0';
                             if ((nextDigit < 0) || (nextDigit > 9)) { // not a number
                                 break;
                             }
                             int newRefNum = (refNum * 10) + nextDigit;
-                            if (groupCount() < newRefNum) {
-                                done = true;
+                            if (groupCount < newRefNum) {
+                                break;
                             } else {
                                 refNum = newRefNum;
                                 cursor++;
@@ -1131,11 +1162,12 @@ public final class Matcher implements MatchResult {
                         }
                     }
                     // Append group
-                    if (start(refNum) != -1 && end(refNum) != -1)
-                        app.append(text, start(refNum), end(refNum));
-                } else {
-                    app.append(nextChar);
-                    cursor++;
+                    int start = start(refNum);
+                    if (start != -1) {
+                        int end = end(refNum);
+                        if (end != -1)
+                            app.append(text, start, end);
+                    }
                 }
             }
         } catch (IOException e) {  // cannot happen on String[Buffer|Builder]
@@ -1222,11 +1254,21 @@ public final class Matcher implements MatchResult {
         reset();
         boolean result = find();
         if (result) {
-            StringBuilder sb = new StringBuilder();
-            do {
-                appendReplacement(sb, replacement);
-                result = find();
-            } while (result);
+            StringBuilder sb = new StringBuilder(text.length());
+            if (replacement.indexOf('\\') == -1 && replacement.indexOf('$') == -1) {
+                do {
+                    sb.append(text, lastAppendPosition, first);
+                    sb.append(replacement);
+                    lastAppendPosition = last;
+                    modCount++;
+                    result = find();
+                } while (result);
+            } else {
+                do {
+                    appendReplacement(sb, replacement);
+                    result = find();
+                } while (result);
+            }
             appendTail(sb);
             return sb.toString();
         }
@@ -1440,8 +1482,15 @@ public final class Matcher implements MatchResult {
         reset();
         if (!find())
             return text.toString();
-        StringBuilder sb = new StringBuilder();
-        appendReplacement(sb, replacement);
+        StringBuilder sb = new StringBuilder(text.length());
+        if (replacement.indexOf('\\') == -1 && replacement.indexOf('$') == -1) {
+            sb.append(text, lastAppendPosition, first);
+            sb.append(replacement);
+            lastAppendPosition = last;
+            modCount++;
+        } else {
+            appendReplacement(sb, replacement);
+        }
         appendTail(sb);
         return sb.toString();
     }

@@ -6115,12 +6115,15 @@ NEXT:       while (i <= last) {
                 // Consume the next matching element
                 // Count sequence of matching empty elements
                 while (matcher.find()) {
-                    nextElement = input.subSequence(current, matcher.start()).toString();
-                    current = matcher.end();
-                    if (!nextElement.isEmpty()) {
+                    int start = matcher.start();
+                    if (start > current) {
+                        nextElement = input.subSequence(current, start).toString();
+                        current = matcher.end();
                         return true;
-                    } else if (current > 0) { // no empty leading substring for zero-width
-                                              // match at the beginning of the input
+                    }
+                    current = matcher.end();
+                    if (current > 0) { // no empty leading substring for zero-width
+                                       // match at the beginning of the input
                         emptyElementCount++;
                     }
                 }
