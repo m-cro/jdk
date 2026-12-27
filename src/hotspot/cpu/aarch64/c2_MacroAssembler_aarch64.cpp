@@ -1467,13 +1467,29 @@ void C2_MacroAssembler::bytemask_compress(Register dst) {
 // Example:   src = 0x0001010000010001 0100000001010001, lane_cnt = 16
 // Expected:  dst = 0x658D
 //
-// Clobbers: rscratch1
+// Clobbers: rscratch1, rscratch2 (when lane_cnt > 16)
 void C2_MacroAssembler::sve_vmask_tolong(Register dst, FloatRegister src,
                                          FloatRegister vtmp, int lane_cnt) {
   assert(lane_cnt <= 64 && is_power_of_2(lane_cnt), "Unsupported lane count");
-  assert_different_registers(dst, rscratch1);
+  assert_different_registers(dst, rscratch1, rscratch2);
   assert_different_registers(src, vtmp);
   assert(UseSVE > 0, "must be");
+
+  if (lane_cnt > 16) {
+    // Multiplying by this constant packs the low bit of each byte into the high byte.
+    // Input bytes are 0x00 or 0x01, so the high byte receives bit k at position k.
+    mov(rscratch2, (uint64_t)0x0102040810204080ULL);
+    fmovd(dst, src);
+    mul(dst, dst, rscratch2);
+    lsr(dst, dst, 56);
+    for (int idx = 1; idx < (lane_cnt / 8); idx++) {
+      sve_extract_integral(rscratch1, T_LONG, src, idx, vtmp);
+      mul(rscratch1, rscratch1, rscratch2);
+      lsr(rscratch1, rscratch1, 56);
+      orr(dst, dst, rscratch1, Assembler::LSL, idx << 3);
+    }
+    return;
+  }
 
   // Compress the lowest 8 bytes.
   fmovd(dst, src);
