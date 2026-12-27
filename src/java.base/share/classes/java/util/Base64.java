@@ -30,6 +30,7 @@ import java.io.InputStream;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
 
 import sun.nio.cs.ISO_8859_1;
 import jdk.internal.access.JavaLangAccess;
@@ -84,6 +85,8 @@ import jdk.internal.vm.annotation.IntrinsicCandidate;
  */
 
 public final class Base64 {
+
+    private static final JavaLangAccess JLA = SharedSecrets.getJavaLangAccess();
 
     private Base64() {}
 
@@ -203,7 +206,6 @@ public final class Base64 {
      * @since   1.8
      */
     public static class Encoder {
-        private static final JavaLangAccess JLA = SharedSecrets.getJavaLangAccess();
 
         private final byte[] newline;
         private final int linemax;
@@ -592,7 +594,13 @@ public final class Base64 {
          *          if {@code src} is not in valid Base64 scheme
          */
         public byte[] decode(String src) {
-            return decode(src.getBytes(ISO_8859_1.INSTANCE));
+            byte[] bytes;
+            try {
+                bytes = JLA.uncheckedGetBytesOrThrow(src, ISO_8859_1.INSTANCE);
+            } catch (CharacterCodingException e) {
+                bytes = src.getBytes(ISO_8859_1.INSTANCE);
+            }
+            return decode(bytes);
         }
 
         /**
@@ -901,6 +909,7 @@ public final class Base64 {
         private final boolean doPadding;// whether or not to pad
         private int linepos = 0;
         private byte[] buf;
+        private byte[] singleByte;
 
         EncOutputStream(OutputStream os, char[] base64,
                         byte[] newline, int linemax, boolean doPadding) {
@@ -914,9 +923,12 @@ public final class Base64 {
 
         @Override
         public void write(int b) throws IOException {
-            byte[] buf = new byte[1];
-            buf[0] = (byte)(b & 0xff);
-            write(buf, 0, 1);
+            byte[] single = singleByte;
+            if (single == null) {
+                singleByte = single = new byte[1];
+            }
+            single[0] = (byte)(b & 0xff);
+            write(single, 0, 1);
         }
 
         private void checkNewline() throws IOException {
