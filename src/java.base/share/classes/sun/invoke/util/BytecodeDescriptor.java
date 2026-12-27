@@ -188,7 +188,8 @@ public class BytecodeDescriptor {
     }
 
     public static String unparseMethod(Class<?> rtype, List<Class<?>> ptypes) {
-        StringBuilder sb = new StringBuilder();
+        int size = ptypes.size();
+        StringBuilder sb = new StringBuilder(size == 0 ? 16 : size * 16 + 16);
         sb.append('(');
         for (Class<?> pt : ptypes)
             unparseSig(pt, sb);
@@ -198,7 +199,7 @@ public class BytecodeDescriptor {
     }
 
     public static String unparseMethod(Class<?> rtype, Class<?>[] ptypes) {
-        StringBuilder sb = new StringBuilder();
+        StringBuilder sb = new StringBuilder(ptypes.length == 0 ? 16 : ptypes.length * 16 + 16);
         sb.append('(');
         for (Class<?> pt : ptypes)
             unparseSig(pt, sb);

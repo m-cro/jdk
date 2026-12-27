@@ -329,8 +329,8 @@ public final class MethodTypeDescImpl implements MethodTypeDesc {
         // MethodType.fromMethodDescriptor, but ldc instruction will fail to resolve such
         // MethodType constants due to access control (JVMS 5.4.3.1 and 5.4.3.5)
         lookup.accessClass(mtype.returnType());
-        for (Class<?> paramType: mtype.parameterArray()) {
-            lookup.accessClass(paramType);
+        for (int i = 0, count = mtype.parameterCount(); i < count; i++) {
+            lookup.accessClass(mtype.parameterType(i));
         }
         return mtype;
     }

@@ -27,6 +27,7 @@ package java.lang.constant;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
 import java.lang.invoke.TypeDescriptor;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -85,6 +86,11 @@ public sealed interface MethodTypeDesc
      * @since 21
      */
     static MethodTypeDesc of(ClassDesc returnDesc, List<ClassDesc> paramDescs) {
+        if (paramDescs.getClass() == ArrayList.class) {
+            return paramDescs.isEmpty()
+                    ? of(returnDesc)
+                    : MethodTypeDescImpl.ofTrusted(returnDesc, paramDescs.toArray(ConstantUtils.EMPTY_CLASSDESC));
+        }
         return of(returnDesc, paramDescs.toArray(ConstantUtils.EMPTY_CLASSDESC));
     }
 
@@ -100,6 +106,9 @@ public sealed interface MethodTypeDesc
      * {@link ClassDesc} for {@code void}
      */
     static MethodTypeDesc of(ClassDesc returnDesc, ClassDesc... paramDescs) {
+        if (paramDescs.length == 0) {
+            return of(returnDesc);
+        }
         return MethodTypeDescImpl.ofTrusted(returnDesc, paramDescs.clone());
     }
 

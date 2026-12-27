@@ -536,6 +536,8 @@ class InvokerBytecodeGenerator {
     public static final RuntimeVisibleAnnotationsAttribute LF_DONTINLINE_PROFILE_ANNOTATIONS = RuntimeVisibleAnnotationsAttribute.of(HIDDEN, LF_COMPILED, DONTINLINE, INJECTEDPROFILE);
     public static final RuntimeVisibleAnnotationsAttribute LF_FORCEINLINE_ANNOTATIONS = RuntimeVisibleAnnotationsAttribute.of(HIDDEN, LF_COMPILED, FORCEINLINE);
     public static final RuntimeVisibleAnnotationsAttribute LF_FORCEINLINE_PROFILE_ANNOTATIONS = RuntimeVisibleAnnotationsAttribute.of(HIDDEN, LF_COMPILED, FORCEINLINE, INJECTEDPROFILE);
+    private static final RuntimeVisibleAnnotationsAttribute HIDDEN_DONTINLINE_ANNOTATIONS = RuntimeVisibleAnnotationsAttribute.of(HIDDEN, DONTINLINE);
+    private static final RuntimeVisibleAnnotationsAttribute HIDDEN_FORCEINLINE_ANNOTATIONS = RuntimeVisibleAnnotationsAttribute.of(HIDDEN, FORCEINLINE);
 
     /**
      * Generate an invoker method for the passed {@link LambdaForm}.
@@ -1554,10 +1556,8 @@ class InvokerBytecodeGenerator {
                     @Override
                     public void accept(MethodBuilder mb) {
 
-                        mb.with(RuntimeVisibleAnnotationsAttribute.of(List.of(
-                                HIDDEN,    // Suppress this method in backtraces displayed to the user.
-                                DONTINLINE // Don't inline the interpreter entry.
-                        )));
+                        // Suppress this method in backtraces displayed to the user and don't inline the interpreter entry.
+                        mb.with(HIDDEN_DONTINLINE_ANNOTATIONS);
 
                         mb.withCode(new Consumer<>() {
                             @Override
@@ -1623,10 +1623,8 @@ class InvokerBytecodeGenerator {
                     @Override
                     public void accept(MethodBuilder mb) {
 
-                        mb.with(RuntimeVisibleAnnotationsAttribute.of(List.of(
-                                HIDDEN,    // Suppress this method in backtraces displayed to the user.
-                                FORCEINLINE // Force inlining of this invoker method.
-                        )));
+                        // Suppress this method in backtraces displayed to the user and force inlining of this invoker method.
+                        mb.with(HIDDEN_FORCEINLINE_ANNOTATIONS);
 
                         mb.withCode(new Consumer<>() {
                             @Override

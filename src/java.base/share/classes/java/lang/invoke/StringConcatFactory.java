@@ -406,8 +406,6 @@ public final class StringConcatFactory {
                                         Object[] constants)
         throws StringConcatException
     {
-
-        Objects.requireNonNull(recipe, "Recipe is null");
         int paramCount = concatType.parameterCount();
         // Array containing interleaving String constants, starting with
         // the first prefix and ending with the final prefix:
@@ -420,10 +418,11 @@ public final class StringConcatFactory {
 
         int cCount = 0;
         int oCount = 0;
+        int literalStart = 0;
+        StringBuilder acc = null;
+        int len = recipe.length();
 
-        StringBuilder acc = new StringBuilder();
-
-        for (int i = 0; i < recipe.length(); i++) {
+        for (int i = 0; i < len; i++) {
             char c = recipe.charAt(i);
 
             if (c == TAG_CONST) {
@@ -433,7 +432,14 @@ public final class StringConcatFactory {
                 }
                 // Accumulate constant args along with any constants encoded
                 // into the recipe
+                if (acc == null) {
+                    acc = new StringBuilder();
+                }
+                if (i > literalStart) {
+                    acc.append(recipe, literalStart, i);
+                }
                 acc.append(constants[cCount++]);
+                literalStart = i + 1;
             } else if (c == TAG_ARG) {
                 // Check for overflow
                 if (oCount >= paramCount) {
@@ -441,15 +447,19 @@ public final class StringConcatFactory {
                 }
 
                 // Flush any accumulated characters into a constant
-                consts[oCount++] = acc.length() > 0 ? acc.toString() : "";
-                acc.setLength(0);
-            } else {
-                // Not a special character, this is a constant embedded into
-                // the recipe itself.
-                acc.append(c);
+                if (acc != null && acc.length() > 0) {
+                    if (i > literalStart) {
+                        acc.append(recipe, literalStart, i);
+                    }
+                    consts[oCount++] = acc.toString();
+                    acc.setLength(0);
+                } else {
+                    consts[oCount++] = i > literalStart ? recipe.substring(literalStart, i) : "";
+                }
+                literalStart = i + 1;
             }
         }
-        if (oCount != concatType.parameterCount()) {
+        if (oCount != paramCount) {
             throw argumentMismatch(concatType, oCount);
         }
         if (cCount < constants.length) {
@@ -457,7 +467,14 @@ public final class StringConcatFactory {
         }
 
         // Flush the remaining characters as constant:
-        consts[oCount] = acc.length() > 0 ? acc.toString() : "";
+        if (acc != null && acc.length() > 0) {
+            if (len > literalStart) {
+                acc.append(recipe, literalStart, len);
+            }
+            consts[oCount] = acc.toString();
+        } else {
+            consts[oCount] = len > literalStart ? recipe.substring(literalStart, len) : "";
+        }
         return consts;
     }
 
