@@ -34,10 +34,10 @@ import java.nio.charset.CharsetEncoder;
 import java.nio.charset.CoderResult;
 import java.nio.charset.CodingErrorAction;
 import java.nio.charset.IllegalCharsetNameException;
+import java.nio.charset.StandardCharsets;
 import java.nio.charset.UnsupportedCharsetException;
 import java.util.BitSet;
 import java.util.Objects;
-import java.util.HexFormat;
 import java.util.function.IntPredicate;
 
 import jdk.internal.util.ImmutableBitSetPredicate;
@@ -193,6 +193,10 @@ public final class URLEncoder {
     }
 
     private static final int ENCODING_CHUNK_SIZE = 8;
+    private static final char[] UPPER_HEX_DIGITS = {
+        '0', '1', '2', '3', '4', '5', '6', '7',
+        '8', '9', 'A', 'B', 'C', 'D', 'E', 'F'
+    };
 
     /**
      * Translates a string into {@code application/x-www-form-urlencoded}
@@ -220,37 +224,63 @@ public final class URLEncoder {
     public static String encode(String s, Charset charset) {
         Objects.requireNonNull(charset, "charset");
 
+        int len = s.length();
         int i;
-        for (i = 0; i < s.length(); i++) {
+        for (i = 0; i < len; i++) {
             char c = s.charAt(i);
             if (!DONT_NEED_ENCODING.test(c) || c == ' ') {
                 break;
             }
         }
-        if (i == s.length()) {
+        if (i == len) {
             return s;
         }
 
-        StringBuilder out = new StringBuilder(s.length() << 1);
+        int capacity = (int) Math.min((long) len * 2, Integer.MAX_VALUE - 8);
+        StringBuilder out = new StringBuilder(capacity);
         if (i > 0) {
             out.append(s, 0, i);
         }
 
-        CharsetEncoder ce = charset.newEncoder()
-                .onMalformedInput(CodingErrorAction.REPLACE)
-                .onUnmappableCharacter(CodingErrorAction.REPLACE);
-        CharBuffer cb = CharBuffer.allocate(ENCODING_CHUNK_SIZE);
-        ByteBuffer bb = ByteBuffer.allocate((int)(ENCODING_CHUNK_SIZE * ce.maxBytesPerChar()));
+        if (charset == StandardCharsets.UTF_8) {
+            return encodeUtf8(s, i, len, out);
+        }
+        if (charset == StandardCharsets.ISO_8859_1) {
+            return encodeSingleByteCharset(s, i, len, out, 0xFF);
+        }
+        if (charset == StandardCharsets.US_ASCII) {
+            return encodeSingleByteCharset(s, i, len, out, 0x7F);
+        }
 
-        while (i < s.length()) {
+        CharsetEncoder ce = null;
+        CharBuffer cb = null;
+        ByteBuffer bb = null;
+
+        while (i < len) {
             char c = s.charAt(i);
             if (DONT_NEED_ENCODING.test(c)) {
                 if (c == ' ') {
-                    c = '+';
+                    out.append('+');
+                    i++;
+                } else {
+                    int start = i++;
+                    while (i < len) {
+                        c = s.charAt(i);
+                        if (!DONT_NEED_ENCODING.test(c) || c == ' ') {
+                            break;
+                        }
+                        i++;
+                    }
+                    out.append(s, start, i);
                 }
-                out.append(c);
-                i++;
             } else {
+                if (ce == null) {
+                    ce = charset.newEncoder()
+                            .onMalformedInput(CodingErrorAction.REPLACE)
+                            .onUnmappableCharacter(CodingErrorAction.REPLACE);
+                    cb = CharBuffer.allocate(ENCODING_CHUNK_SIZE);
+                    bb = ByteBuffer.allocate((int) (ENCODING_CHUNK_SIZE * ce.maxBytesPerChar()));
+                }
                 // convert to external encoding before hex conversion
                 do {
                     cb.put(c);
@@ -263,7 +293,7 @@ public final class URLEncoder {
                      * any other character.
                      */
                     if (Character.isHighSurrogate(c)) {
-                        if ((i + 1) < s.length()) {
+                        if ((i + 1) < len) {
                             char d = s.charAt(i + 1);
                             if (Character.isLowSurrogate(d)) {
                                 cb.put(d);
@@ -277,11 +307,103 @@ public final class URLEncoder {
                         flushToStringBuilder(out, ce, cb, bb, false);
                     }
                     i++;
-                } while (i < s.length() && !DONT_NEED_ENCODING.test((c = s.charAt(i))));
+                } while (i < len && !DONT_NEED_ENCODING.test((c = s.charAt(i))));
                 flushToStringBuilder(out, ce, cb, bb, true);
             }
         }
         return out.toString();
+    }
+
+    private static String encodeUtf8(String s, int i, int len, StringBuilder out) {
+        while (i < len) {
+            char c = s.charAt(i);
+            if (DONT_NEED_ENCODING.test(c)) {
+                if (c == ' ') {
+                    out.append('+');
+                    i++;
+                } else {
+                    int start = i++;
+                    while (i < len) {
+                        c = s.charAt(i);
+                        if (!DONT_NEED_ENCODING.test(c) || c == ' ') {
+                            break;
+                        }
+                        i++;
+                    }
+                    out.append(s, start, i);
+                }
+            } else {
+                if (c < 0x80) {
+                    appendEncodedByte(out, c);
+                } else if (c < 0x800) {
+                    appendEncodedByte(out, 0xC0 | (c >> 6));
+                    appendEncodedByte(out, 0x80 | (c & 0x3F));
+                } else if (Character.isSurrogate(c)) {
+                    if (Character.isHighSurrogate(c) && (i + 1) < len) {
+                        char d = s.charAt(i + 1);
+                        if (Character.isLowSurrogate(d)) {
+                            int cp = Character.toCodePoint(c, d);
+                            i++;
+                            appendEncodedByte(out, 0xF0 | (cp >> 18));
+                            appendEncodedByte(out, 0x80 | ((cp >> 12) & 0x3F));
+                            appendEncodedByte(out, 0x80 | ((cp >> 6) & 0x3F));
+                            appendEncodedByte(out, 0x80 | (cp & 0x3F));
+                        } else {
+                            out.append("%3F");
+                        }
+                    } else {
+                        out.append("%3F");
+                    }
+                } else {
+                    appendEncodedByte(out, 0xE0 | (c >> 12));
+                    appendEncodedByte(out, 0x80 | ((c >> 6) & 0x3F));
+                    appendEncodedByte(out, 0x80 | (c & 0x3F));
+                }
+                i++;
+            }
+        }
+        return out.toString();
+    }
+
+    private static String encodeSingleByteCharset(String s, int i, int len,
+                                                  StringBuilder out, int maxChar) {
+        while (i < len) {
+            char c = s.charAt(i);
+            if (DONT_NEED_ENCODING.test(c)) {
+                if (c == ' ') {
+                    out.append('+');
+                    i++;
+                } else {
+                    int start = i++;
+                    while (i < len) {
+                        c = s.charAt(i);
+                        if (!DONT_NEED_ENCODING.test(c) || c == ' ') {
+                            break;
+                        }
+                        i++;
+                    }
+                    out.append(s, start, i);
+                }
+            } else {
+                if (c <= maxChar) {
+                    appendEncodedByte(out, c);
+                } else {
+                    if (Character.isHighSurrogate(c) && (i + 1) < len
+                            && Character.isLowSurrogate(s.charAt(i + 1))) {
+                        i++;
+                    }
+                    out.append("%3F");
+                }
+                i++;
+            }
+        }
+        return out.toString();
+    }
+
+    private static void appendEncodedByte(StringBuilder out, int b) {
+        out.append('%');
+        out.append(UPPER_HEX_DIGITS[(b >>> 4) & 0x0F]);
+        out.append(UPPER_HEX_DIGITS[b & 0x0F]);
     }
 
     /**
@@ -315,12 +437,10 @@ public final class URLEncoder {
         } catch (CharacterCodingException x) {
             throw new Error(x); // Can't happen
         }
-        HexFormat hex = HexFormat.of().withUpperCase();
         byte[] bytes = bb.array();
         int len = bb.position();
         for (int i = 0; i < len; i++) {
-            out.append('%');
-            hex.toHexDigits(out, bytes[i]);
+            appendEncodedByte(out, bytes[i]);
         }
         cb.clear();
         bb.clear();
