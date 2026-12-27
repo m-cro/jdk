@@ -144,6 +144,10 @@ import static jdk.internal.classfile.impl.RawBytecodeHelper.*;
 public final class StackMapGenerator {
 
     static StackMapGenerator of(DirectCodeBuilder dcb, BufWriterImpl buf) {
+        ClassFileImpl context = dcb.context;
+        ClassHierarchyImpl classHierarchy = context.classHierarchyResolver() == ClassHierarchyImpl.DEFAULT_RESOLVER
+                ? buf.defaultClassHierarchy()
+                : new ClassHierarchyImpl(context.classHierarchyResolver());
         return new StackMapGenerator(
                 dcb,
                 buf.thisClass().asSymbol(),
@@ -152,9 +156,10 @@ public final class StackMapGenerator {
                 (dcb.methodInfo.methodFlags() & ACC_STATIC) != 0,
                 dcb.bytecodesBufWriter.bytecodeView(),
                 dcb.constantPool,
-                dcb.context,
+                context,
                 buf.getStrictInstanceFields(),
-                dcb.handlers);
+                dcb.handlers,
+                classHierarchy);
     }
 
     private static final String OBJECT_INITIALIZER_NAME = "<init>";
@@ -245,6 +250,21 @@ public final class StackMapGenerator {
                      ClassFileImpl context,
                      UnsetField[] strictFields,
                      List<AbstractPseudoInstruction.ExceptionCatchImpl> handlers) {
+        this(labelContext, thisClass, methodName, methodDesc, isStatic, bytecode, cp, context,
+                strictFields, handlers, new ClassHierarchyImpl(context.classHierarchyResolver()));
+    }
+
+    private StackMapGenerator(LabelContext labelContext,
+                     ClassDesc thisClass,
+                     String methodName,
+                     MethodTypeDesc methodDesc,
+                     boolean isStatic,
+                     RawBytecodeHelper.CodeRange bytecode,
+                     SplitConstantPool cp,
+                     ClassFileImpl context,
+                     UnsetField[] strictFields,
+                     List<AbstractPseudoInstruction.ExceptionCatchImpl> handlers,
+                     ClassHierarchyImpl classHierarchy) {
         this.thisType = Type.referenceType(thisClass);
         this.methodName = methodName;
         this.methodDesc = methodDesc;
@@ -254,7 +274,7 @@ public final class StackMapGenerator {
         this.labelContext = labelContext;
         this.handlers = handlers;
         this.rawHandlers = new ArrayList<>(handlers.size());
-        this.classHierarchy = new ClassHierarchyImpl(context.classHierarchyResolver());
+        this.classHierarchy = classHierarchy;
         this.patchDeadCode = context.patchDeadCode();
         this.currentFrame = new Frame(classHierarchy);
         if (OBJECT_INITIALIZER_NAME.equals(methodName)) {
@@ -710,8 +730,7 @@ public final class StackMapGenerator {
             if (bci == ex.start || (currentFrame.localsOrUnsetsChanged && bci > ex.start && bci < ex.end)) {
                 int flags = currentFrame.flags;
                 if (this_uninit) flags |= FLAG_THIS_UNINIT;
-                Frame newFrame = currentFrame.frameInExceptionHandler(flags, ex.catchType);
-                checkJumpTarget(newFrame, ex.handler);
+                currentFrame.checkExceptionHandlerAssignableTo(getFrame(ex.handler), flags, ex.catchType);
             }
         }
         currentFrame.localsOrUnsetsChanged = false;
@@ -949,18 +968,28 @@ public final class StackMapGenerator {
     private void addFrame(int offset) {
         Preconditions.checkIndex(offset, bytecode.length(), RawBytecodeHelper.IAE_FORMATTER);
         var frames = this.frames;
-        int i = 0, framesCount = this.framesCount;
-        for (; i < framesCount; i++) {
-            var frameOffset = frames[i].offset;
-            if (frameOffset == offset) {
-                return;
+        int framesCount = this.framesCount;
+        int i;
+        if (framesCount == 0 || offset > frames[framesCount - 1].offset) {
+            i = framesCount;
+        } else {
+            int low = 0;
+            int high = framesCount - 1;
+            while (low <= high) {
+                int mid = (low + high) >>> 1;
+                int frameOffset = frames[mid].offset;
+                if (frameOffset < offset) {
+                    low = mid + 1;
+                } else if (frameOffset > offset) {
+                    high = mid - 1;
+                } else {
+                    return;
+                }
             }
-            if (frameOffset > offset) {
-                break;
-            }
+            i = low;
         }
         if (framesCount >= frames.length) {
-            int newCapacity = framesCount + 8;
+            int newCapacity = framesCount == 0 ? 8 : frames.length * 2;
             this.frames = frames = framesCount == 0 ? new Frame[newCapacity] : Arrays.copyOf(frames, newCapacity);
         }
         if (i != framesCount) {
@@ -1046,11 +1075,6 @@ public final class StackMapGenerator {
             return this;
         }
 
-        Frame frameInExceptionHandler(int flags, Type excType) {
-            return new Frame(offset, flags, localsSize, 1, unsetFieldsSize,
-                    locals, new Type[] {excType}, unsetFields, classHierarchy);
-        }
-
         void initializeObject(Type old_object, Type new_object) {
             int i;
             for (i = 0; i < localsSize; i++) {
@@ -1077,8 +1101,9 @@ public final class StackMapGenerator {
                 Arrays.fill(locals, Type.TOP_TYPE);
             } else if (index >= locals.length) {
                 int current = locals.length;
-                locals = Arrays.copyOf(locals, index + FRAME_DEFAULT_CAPACITY);
-                Arrays.fill(locals, current, locals.length, Type.TOP_TYPE);
+                int newLength = Math.max(index + FRAME_DEFAULT_CAPACITY, current * 2);
+                locals = Arrays.copyOf(locals, newLength);
+                Arrays.fill(locals, current, newLength, Type.TOP_TYPE);
             }
             return this;
         }
@@ -1110,8 +1135,9 @@ public final class StackMapGenerator {
                 Arrays.fill(stack, Type.TOP_TYPE);
             } else if (index >= stack.length) {
                 int current = stack.length;
-                stack = Arrays.copyOf(stack, index + FRAME_DEFAULT_CAPACITY);
-                Arrays.fill(stack, current, stack.length, Type.TOP_TYPE);
+                int newLength = Math.max(index + FRAME_DEFAULT_CAPACITY, current * 2);
+                stack = Arrays.copyOf(stack, newLength);
+                Arrays.fill(stack, current, newLength, Type.TOP_TYPE);
             }
         }
 
@@ -1214,6 +1240,38 @@ public final class StackMapGenerator {
                     if (merge(stack[i], target.stack, i, target) == Type.TOP_TYPE) {
                         throw generatorError("Stack content mismatch");
                     }
+                }
+                if (myUnsetFieldsSize != 0) {
+                    mergeUnsetFields(target);
+                }
+            }
+        }
+
+        void checkExceptionHandlerAssignableTo(Frame target, int handlerFlags, Type excType) {
+            int localsSize = this.localsSize;
+            int myUnsetFieldsSize = this.unsetFieldsSize;
+            if (target.flags == -1) {
+                target.locals = locals == null ? null : locals.clone();
+                target.localsSize = localsSize;
+                target.stack = new Type[] {excType};
+                target.stackSize = 1;
+                target.unsetFields = UnsetField.copyArray(this.unsetFields, myUnsetFieldsSize);
+                target.unsetFieldsSize = myUnsetFieldsSize;
+                target.flags = handlerFlags;
+                target.dirty = true;
+            } else {
+                if (target.localsSize > localsSize) {
+                    target.localsSize = localsSize;
+                    target.dirty = true;
+                }
+                for (int i = 0; i < target.localsSize; i++) {
+                    merge(locals[i], target.locals, i, target);
+                }
+                if (target.stackSize != 1) {
+                    throw generatorError("Stack size mismatch");
+                }
+                if (merge(excType, target.stack, 0, target) == Type.TOP_TYPE) {
+                    throw generatorError("Stack content mismatch");
                 }
                 if (myUnsetFieldsSize != 0) {
                     mergeUnsetFields(target);

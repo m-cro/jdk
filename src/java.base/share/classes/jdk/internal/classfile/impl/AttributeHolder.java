@@ -53,7 +53,7 @@ public class AttributeHolder {
 
         // add attribute
         if (attributesCount >= attributes.length) {
-            int newCapacity = attributesCount + 4;
+            int newCapacity = attributes.length == 0 ? 4 : attributes.length * 2;
             this.attributes = attributes = Arrays.copyOf(attributes, newCapacity);
         }
         attributes[attributesCount] = a;

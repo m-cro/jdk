@@ -133,7 +133,7 @@ public final class DirectClassBuilder
 
     ClassBuilder withField(WritableField field) {
         if (fieldsCount >= fields.length) {
-            int newCapacity = fieldsCount + 8;
+            int newCapacity = fields.length == 0 ? 8 : fields.length * 2;
             this.fields = Arrays.copyOf(fields, newCapacity);
         }
         fields[fieldsCount++] = field;
@@ -142,7 +142,7 @@ public final class DirectClassBuilder
 
     ClassBuilder withMethod(Util.Writable method) {
         if (methodsCount >= methods.length) {
-            int newCapacity = methodsCount + 8;
+            int newCapacity = methods.length == 0 ? 8 : methods.length * 2;
             this.methods = Arrays.copyOf(methods, newCapacity);
         }
         methods[methodsCount++] = method;

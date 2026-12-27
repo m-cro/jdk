@@ -37,6 +37,8 @@ import java.util.HashSet;
 
 import jdk.internal.access.JavaLangAccess;
 import jdk.internal.access.SharedSecrets;
+import jdk.internal.misc.Unsafe;
+import jdk.internal.util.Preconditions;
 import jdk.internal.vm.annotation.ForceInline;
 
 import static java.lang.classfile.ClassFile.*;
@@ -46,10 +48,12 @@ import static jdk.internal.util.ModifiedUtf.utfLen;
 
 public final class BufWriterImpl implements BufWriter {
     private static final JavaLangAccess JLA = SharedSecrets.getJavaLangAccess();
+    private static final Unsafe UNSAFE = Unsafe.getUnsafe();
 
     private final ConstantPoolBuilder constantPool;
     private final ClassFileImpl context;
     private LabelContext labelContext;
+    private ClassHierarchyImpl defaultClassHierarchy;
     private WritableField.UnsetField[] strictInstanceFields; // do not modify array contents
     private ClassModel lastStrictCheckClass; // buf writer has short life, so do not need weak here
     private boolean lastStrictCheckResult;
@@ -89,8 +93,17 @@ public final class BufWriterImpl implements BufWriter {
     }
 
     private boolean doStrictFieldsMatchCheck(ClassModel cm) {
+        var strictFields = getStrictInstanceFields();
+        if (strictFields.length == 0) {
+            for (var f : cm.fields()) {
+                if ((f.flags().flagsMask() & (ACC_STATIC | ACC_STRICT_INIT)) == ACC_STRICT_INIT) {
+                    return false;
+                }
+            }
+            return true;
+        }
         // UTF8 Entry can be used as equality objects
-        var checks = new HashSet<>(Arrays.asList(getStrictInstanceFields()));
+        var checks = new HashSet<>(Arrays.asList(strictFields));
         for (var f : cm.fields()) {
             if ((f.flags().flagsMask() & (ACC_STATIC | ACC_STRICT_INIT)) == ACC_STRICT_INIT) {
                 if (!checks.remove(new WritableField.UnsetField(f.fieldName(), f.fieldType()))) {
@@ -149,6 +162,14 @@ public final class BufWriterImpl implements BufWriter {
         return context;
     }
 
+    ClassHierarchyImpl defaultClassHierarchy() {
+        ClassHierarchyImpl ch = defaultClassHierarchy;
+        if (ch == null) {
+            defaultClassHierarchy = ch = new ClassHierarchyImpl(ClassHierarchyImpl.DEFAULT_RESOLVER);
+        }
+        return ch;
+    }
+
     @Override
     public void writeU1(int x) {
         reserveSpace(1);
@@ -161,8 +182,7 @@ public final class BufWriterImpl implements BufWriter {
         reserveSpace(2);
         byte[] elems = this.elems;
         int offset = this.offset;
-        elems[offset    ] = (byte) (x >> 8);
-        elems[offset + 1] = (byte) x;
+        UNSAFE.putShortUnaligned(elems, Unsafe.ARRAY_BYTE_BASE_OFFSET + offset, (short) x, true);
         this.offset = offset + 2;
     }
 
@@ -180,9 +200,8 @@ public final class BufWriterImpl implements BufWriter {
         reserveSpace(3);
         byte[] elems = this.elems;
         int offset = this.offset;
-        elems[offset    ] = (byte) u1;
-        elems[offset + 1] = (byte) (u2 >> 8);
-        elems[offset + 2] = (byte) u2;
+        elems[offset] = (byte) u1;
+        UNSAFE.putShortUnaligned(elems, Unsafe.ARRAY_BYTE_BASE_OFFSET + offset + 1, (short) u2, true);
         this.offset = offset + 3;
     }
 
@@ -202,8 +221,7 @@ public final class BufWriterImpl implements BufWriter {
         int offset = this.offset;
         elems[offset    ] = (byte) x1;
         elems[offset + 1] = (byte) x2;
-        elems[offset + 2] = (byte) (x3 >> 8);
-        elems[offset + 3] = (byte) x3;
+        UNSAFE.putShortUnaligned(elems, Unsafe.ARRAY_BYTE_BASE_OFFSET + offset + 2, (short) x3, true);
         this.offset = offset + 4;
     }
 
@@ -211,11 +229,9 @@ public final class BufWriterImpl implements BufWriter {
         reserveSpace(5);
         byte[] elems = this.elems;
         int offset = this.offset;
-        elems[offset    ] = (byte) x1;
-        elems[offset + 1] = (byte) (x2 >> 8);
-        elems[offset + 2] = (byte) x2;
-        elems[offset + 3] = (byte) (x3 >> 8);
-        elems[offset + 4] = (byte) x3;
+        elems[offset] = (byte) x1;
+        UNSAFE.putShortUnaligned(elems, Unsafe.ARRAY_BYTE_BASE_OFFSET + offset + 1, (short) x2, true);
+        UNSAFE.putShortUnaligned(elems, Unsafe.ARRAY_BYTE_BASE_OFFSET + offset + 3, (short) x3, true);
         this.offset = offset + 5;
     }
 
@@ -223,8 +239,7 @@ public final class BufWriterImpl implements BufWriter {
         reserveSpace(3);
         byte[] elems = this.elems;
         int offset = this.offset;
-        elems[offset    ] = (byte) (x1 >> 8);
-        elems[offset + 1] = (byte) x1;
+        UNSAFE.putShortUnaligned(elems, Unsafe.ARRAY_BYTE_BASE_OFFSET + offset, (short) x1, true);
         elems[offset + 2] = (byte) x2;
         this.offset = offset + 3;
     }
@@ -233,10 +248,7 @@ public final class BufWriterImpl implements BufWriter {
         reserveSpace(4);
         byte[] elems = this.elems;
         int offset = this.offset;
-        elems[offset    ] = (byte) (x1 >> 8);
-        elems[offset + 1] = (byte) x1;
-        elems[offset + 2] = (byte) (x2 >> 8);
-        elems[offset + 3] = (byte) x2;
+        UNSAFE.putIntUnaligned(elems, Unsafe.ARRAY_BYTE_BASE_OFFSET + offset, (x1 << 16) | (x2 & 0xFFFF), true);
         this.offset = offset + 4;
     }
 
@@ -244,12 +256,9 @@ public final class BufWriterImpl implements BufWriter {
         reserveSpace(6);
         byte[] elems = this.elems;
         int offset = this.offset;
-        elems[offset    ] = (byte) (x1 >> 8);
-        elems[offset + 1] = (byte) x1;
-        elems[offset + 2] = (byte) (x2 >> 8);
-        elems[offset + 3] = (byte) x2;
-        elems[offset + 4] = (byte) (x3 >> 8);
-        elems[offset + 5] = (byte) x3;
+        long base = Unsafe.ARRAY_BYTE_BASE_OFFSET + offset;
+        UNSAFE.putIntUnaligned(elems, base, (x1 << 16) | (x2 & 0xFFFF), true);
+        UNSAFE.putShortUnaligned(elems, base + 4, (short) x3, true);
         this.offset = offset + 6;
     }
 
@@ -258,10 +267,7 @@ public final class BufWriterImpl implements BufWriter {
         reserveSpace(4);
         byte[] elems = this.elems;
         int offset = this.offset;
-        elems[offset    ] = (byte) (x >> 24);
-        elems[offset + 1] = (byte) (x >> 16);
-        elems[offset + 2] = (byte) (x >> 8);
-        elems[offset + 3] = (byte)  x;
+        UNSAFE.putIntUnaligned(elems, Unsafe.ARRAY_BYTE_BASE_OFFSET + offset, x, true);
         this.offset = offset + 4;
     }
 
@@ -269,14 +275,7 @@ public final class BufWriterImpl implements BufWriter {
         reserveSpace(8);
         byte[] elems = this.elems;
         int offset = this.offset;
-        elems[offset    ] = (byte) (x1 >> 24);
-        elems[offset + 1] = (byte) (x1 >> 16);
-        elems[offset + 2] = (byte) (x1 >> 8);
-        elems[offset + 3] = (byte)  x1;
-        elems[offset + 4] = (byte) (x2 >> 24);
-        elems[offset + 5] = (byte) (x2 >> 16);
-        elems[offset + 6] = (byte) (x2 >> 8);
-        elems[offset + 7] = (byte)  x2;
+        UNSAFE.putLongUnaligned(elems, Unsafe.ARRAY_BYTE_BASE_OFFSET + offset, ((long) x1 << 32) | (x2 & 0xFFFFFFFFL), true);
         this.offset = offset + 8;
     }
 
@@ -290,14 +289,7 @@ public final class BufWriterImpl implements BufWriter {
         reserveSpace(8);
         byte[] elems = this.elems;
         int offset = this.offset;
-        elems[offset    ] = (byte) (x >> 56);
-        elems[offset + 1] = (byte) (x >> 48);
-        elems[offset + 2] = (byte) (x >> 40);
-        elems[offset + 3] = (byte) (x >> 32);
-        elems[offset + 4] = (byte) (x >> 24);
-        elems[offset + 5] = (byte) (x >> 16);
-        elems[offset + 6] = (byte) (x >> 8);
-        elems[offset + 7] = (byte)  x;
+        UNSAFE.putLongUnaligned(elems, Unsafe.ARRAY_BYTE_BASE_OFFSET + offset, x, true);
         this.offset = offset + 8;
     }
 
@@ -360,16 +352,14 @@ public final class BufWriterImpl implements BufWriter {
 
     public void patchU2(int offset, int x) {
         byte[] elems = this.elems;
-        elems[offset    ] = (byte) (x >> 8);
-        elems[offset + 1] = (byte)  x;
+        Preconditions.checkFromIndexSize(offset, 2, elems.length, Preconditions.AIOOBE_FORMATTER);
+        UNSAFE.putShortUnaligned(elems, Unsafe.ARRAY_BYTE_BASE_OFFSET + offset, (short) x, true);
     }
 
     public void patchInt(int offset, int x) {
         byte[] elems = this.elems;
-        elems[offset    ] = (byte) (x >> 24);
-        elems[offset + 1] = (byte) (x >> 16);
-        elems[offset + 2] = (byte) (x >> 8);
-        elems[offset + 3] = (byte)  x;
+        Preconditions.checkFromIndexSize(offset, 4, elems.length, Preconditions.AIOOBE_FORMATTER);
+        UNSAFE.putIntUnaligned(elems, Unsafe.ARRAY_BYTE_BASE_OFFSET + offset, x, true);
     }
 
     @Override

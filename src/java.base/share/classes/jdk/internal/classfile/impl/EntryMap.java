@@ -151,21 +151,32 @@ public final class EntryMap {
     }
 
     private void rehash(final int newCapacity) {
-        resizeThreshold = (int) (newCapacity / 2 * fillFactor);
-        mask1 = newCapacity / 2 - 1;
-        mask2 = newCapacity - 1;
-
         final int oldCapacity = data.length;
         final int[] oldData = data;
+        final int[] newData = new int[newCapacity];
 
-        data = new int[newCapacity];
-        size = 0;
+        final int newMask1 = newCapacity / 2 - 1;
+        final int newMask2 = newCapacity - 1;
+        int newSize = 0;
 
         for (int i = 0; i < oldCapacity; i += 2) {
             final int oldHash = oldData[i];
-            if (oldHash != 0)
-                put(oldHash, oldData[i + 1]);
+            if (oldHash != 0) {
+                int ptr = (oldHash & newMask1) << 1;
+                while (newData[ptr] != 0) {
+                    ptr = (ptr + 2) & newMask2;
+                }
+                newData[ptr] = oldHash;
+                newData[ptr + 1] = oldData[i + 1];
+                newSize++;
+            }
         }
+
+        resizeThreshold = (int) (newCapacity / 2 * fillFactor);
+        mask1 = newMask1;
+        mask2 = newMask2;
+        data = newData;
+        size = newSize;
     }
 
     public static long nextPowerOfTwo( long x ) {

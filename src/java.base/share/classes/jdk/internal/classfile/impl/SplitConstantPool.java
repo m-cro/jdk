@@ -27,7 +27,6 @@ package jdk.internal.classfile.impl;
 import java.lang.classfile.Attributes;
 import java.lang.classfile.BootstrapMethodEntry;
 import java.lang.classfile.ClassReader;
-import java.lang.classfile.attribute.BootstrapMethodsAttribute;
 import java.lang.classfile.constantpool.*;
 import java.lang.constant.ClassDesc;
 import java.lang.constant.DynamicCallSiteDesc;
@@ -53,7 +52,7 @@ public final class SplitConstantPool implements ConstantPoolBuilder {
     public SplitConstantPool() {
         this.size = 1;
         this.bsmSize = 0;
-        this.myEntries = new PoolEntry[1024];
+        this.myEntries = new PoolEntry[64];
         this.myBsmEntries = new BootstrapMethodEntryImpl[8];
         this.parent = null;
         this.parentSize = 0;
@@ -139,22 +138,12 @@ public final class SplitConstantPool implements ConstantPoolBuilder {
             buf.patchU2(pos + 6, bsmSize);
         }
         else {
-            UnboundAttribute<BootstrapMethodsAttribute> a
-                    = new UnboundAttribute.AdHocAttribute<>(Attributes.bootstrapMethods()) {
-
-                @Override
-                public void writeBody(BufWriterImpl b) {
-                    buf.writeU2(bsmSize);
-                    for (int i = 0; i < bsmSize; i++)
-                        bootstrapMethodEntry(i).writeTo(buf);
-                }
-
-                @Override
-                public Utf8Entry attributeName() {
-                    return utf8Entry(Attributes.NAME_BOOTSTRAP_METHODS);
-                }
-            };
-            a.writeTo(buf);
+            buf.writeIndex(utf8Entry(Attributes.NAME_BOOTSTRAP_METHODS));
+            int lengthIndex = buf.skip(4);
+            buf.writeU2(bsmSize);
+            for (int i = 0; i < bsmSize; i++)
+                bootstrapMethodEntry(i).writeTo(buf);
+            buf.patchInt(lengthIndex, buf.size() - lengthIndex - 4);
         }
         return true;
     }
@@ -179,7 +168,7 @@ public final class SplitConstantPool implements ConstantPoolBuilder {
         int parentSize = this.parentSize;
         var map = this.map;
         if (map == null) {
-            this.map = map = new EntryMap(Math.max(size, 1024), .75f);
+            this.map = map = new EntryMap(Math.max(size, 64), .75f);
 
             // Doing a full scan here yields fall-off-the-cliff performance results,
             // especially if we only need a few entries that are already
@@ -239,7 +228,7 @@ public final class SplitConstantPool implements ConstantPoolBuilder {
     private <E extends PoolEntry> E internalAdd(E cpi, int hash) {
         int newIndex = size-parentSize;
         if (newIndex + 2 > myEntries.length) {
-            myEntries = Arrays.copyOf(myEntries, 2 * newIndex, PoolEntry[].class);
+            myEntries = Arrays.copyOf(myEntries, Math.max(myEntries.length * 2, newIndex + 2), PoolEntry[].class);
         }
         myEntries[newIndex] = cpi;
         size += cpi.width();
@@ -250,7 +239,7 @@ public final class SplitConstantPool implements ConstantPoolBuilder {
     private BootstrapMethodEntryImpl internalAdd(BootstrapMethodEntryImpl bsm, int hash) {
         int newIndex = bsmSize-parentBsmSize;
         if (newIndex + 2 > myBsmEntries.length) {
-            myBsmEntries = Arrays.copyOf(myBsmEntries, 2 * newIndex, BootstrapMethodEntryImpl[].class);
+            myBsmEntries = Arrays.copyOf(myBsmEntries, Math.max(myBsmEntries.length * 2, newIndex + 2), BootstrapMethodEntryImpl[].class);
         }
         myBsmEntries[newIndex] = bsm;
         bsmSize += 1;

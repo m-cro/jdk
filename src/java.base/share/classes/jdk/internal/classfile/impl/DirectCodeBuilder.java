@@ -462,9 +462,14 @@ public final class DirectCodeBuilder
             codeAttributesMatch = cai.codeLength == curPc()
                                   && cai.compareCodeBytes(bytecodesBufWriter, 0, codeLength);
             if (codeAttributesMatch) {
-                var bw = new BufWriterImpl(constantPool, context);
-                writeExceptionHandlers(bw);
-                codeAttributesMatch = cai.classReader.compare(bw, 0, cai.exceptionHandlerPos, bw.size());
+                int handlersSize = handlers.size();
+                if (handlersSize == 0) {
+                    codeAttributesMatch = cai.exceptionHandlerCnt == 0;
+                } else {
+                    var bw = new BufWriterImpl(constantPool, context, 2 + handlersSize * 8);
+                    writeExceptionHandlers(bw);
+                    codeAttributesMatch = cai.classReader.compare(bw, 0, cai.exceptionHandlerPos, bw.size());
+                }
             }
 
             if (codeAttributesMatch) {
@@ -857,7 +862,7 @@ public final class DirectCodeBuilder
 
     public void addCharacterRange(CharacterRange element) {
         if (characterRangesCount >= characterRanges.length) {
-            int newCapacity = characterRangesCount + 8;
+            int newCapacity = characterRanges.length == 0 ? 8 : characterRanges.length * 2;
             this.characterRanges = Arrays.copyOf(characterRanges, newCapacity);
         }
         characterRanges[characterRangesCount++] = element;
@@ -865,7 +870,7 @@ public final class DirectCodeBuilder
 
     public void addLabel(DeferredLabel label) {
         if (deferredLabelsCount >= deferredLabels.length) {
-            int newCapacity = deferredLabelsCount + 8;
+            int newCapacity = deferredLabels.length == 0 ? 8 : deferredLabels.length * 2;
             this.deferredLabels = Arrays.copyOf(deferredLabels, newCapacity);
         }
         deferredLabels[deferredLabelsCount++] = label;
@@ -881,7 +886,7 @@ public final class DirectCodeBuilder
 
     public void addLocalVariable(LocalVariable element) {
         if (localVariablesCount >= localVariables.length) {
-            int newCapacity = localVariablesCount + 8;
+            int newCapacity = localVariables.length == 0 ? 8 : localVariables.length * 2;
             this.localVariables = Arrays.copyOf(localVariables, newCapacity);
         }
         localVariables[localVariablesCount++] = element;
@@ -889,7 +894,7 @@ public final class DirectCodeBuilder
 
     public void addLocalVariableType(LocalVariableType element) {
         if (localVariableTypesCount >= localVariableTypes.length) {
-            int newCapacity = localVariableTypesCount + 8;
+            int newCapacity = localVariableTypes.length == 0 ? 8 : localVariableTypes.length * 2;
             this.localVariableTypes = Arrays.copyOf(localVariableTypes, newCapacity);
         }
         localVariableTypes[localVariableTypesCount++] = element;

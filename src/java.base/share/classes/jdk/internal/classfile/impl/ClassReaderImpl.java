@@ -39,11 +39,16 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.function.Function;
 
+import jdk.internal.misc.Unsafe;
+
 import static java.lang.classfile.constantpool.PoolEntry.*;
 
 public final class ClassReaderImpl
         implements ClassReader {
     static final int CP_ITEM_START = 10;
+    private static final Unsafe UNSAFE = Unsafe.getUnsafe();
+    private static final UnboundAttribute.EmptyBootstrapAttribute EMPTY_BOOTSTRAP_ATTRIBUTE
+            = new UnboundAttribute.EmptyBootstrapAttribute();
 
     private final byte[] buffer;
     private final int metadataStart;
@@ -197,13 +202,11 @@ public final class ClassReaderImpl
 
     @Override
     public int readU2(int p) {
-        try {
-            int b1 = buffer[p] & 0xFF;
-            int b2 = buffer[p + 1] & 0xFF;
-            return (b1 << 8) + b2;
-        } catch (IndexOutOfBoundsException e) {
-            throw outOfBoundsError(e);
+        byte[] buffer = this.buffer;
+        if (p < 0 || p > buffer.length - 2) {
+            throw outOfBoundsError(new ArrayIndexOutOfBoundsException(p));
         }
+        return UNSAFE.getCharUnaligned(buffer, Unsafe.ARRAY_BYTE_BASE_OFFSET + p, true);
     }
 
     @Override
@@ -217,38 +220,29 @@ public final class ClassReaderImpl
 
     @Override
     public int readS2(int p) {
-        try {
-            int b1 = buffer[p];
-            int b2 = buffer[p + 1] & 0xFF;
-            return (b1 << 8) + b2;
-        } catch (IndexOutOfBoundsException e) {
-            throw outOfBoundsError(e);
+        byte[] buffer = this.buffer;
+        if (p < 0 || p > buffer.length - 2) {
+            throw outOfBoundsError(new ArrayIndexOutOfBoundsException(p));
         }
+        return UNSAFE.getShortUnaligned(buffer, Unsafe.ARRAY_BYTE_BASE_OFFSET + p, true);
     }
 
     @Override
     public int readInt(int p) {
-        try {
-            int ch1 = buffer[p] & 0xFF;
-            int ch2 = buffer[p + 1] & 0xFF;
-            int ch3 = buffer[p + 2] & 0xFF;
-            int ch4 = buffer[p + 3] & 0xFF;
-            return (ch1 << 24) + (ch2 << 16) + (ch3 << 8) + ch4;
-        } catch (IndexOutOfBoundsException e) {
-            throw outOfBoundsError(e);
+        byte[] buffer = this.buffer;
+        if (p < 0 || p > buffer.length - 4) {
+            throw outOfBoundsError(new ArrayIndexOutOfBoundsException(p));
         }
+        return UNSAFE.getIntUnaligned(buffer, Unsafe.ARRAY_BYTE_BASE_OFFSET + p, true);
     }
 
     @Override
     public long readLong(int p) {
-        try {
-            return ((long) buffer[p + 0] << 56) + ((long) (buffer[p + 1] & 255) << 48) +
-                   ((long) (buffer[p + 2] & 255) << 40) + ((long) (buffer[p + 3] & 255) << 32) +
-                   ((long) (buffer[p + 4] & 255) << 24) + ((buffer[p + 5] & 255) << 16) + ((buffer[p + 6] & 255) << 8) +
-                   (buffer[p + 7] & 255);
-        } catch (IndexOutOfBoundsException e) {
-            throw outOfBoundsError(e);
+        byte[] buffer = this.buffer;
+        if (p < 0 || p > buffer.length - 8) {
+            throw outOfBoundsError(new ArrayIndexOutOfBoundsException(p));
         }
+        return UNSAFE.getLongUnaligned(buffer, Unsafe.ARRAY_BYTE_BASE_OFFSET + p, true);
     }
 
     @Override
@@ -284,7 +278,7 @@ public final class ClassReaderImpl
         if (bootstrapMethodsAttribute == null) {
             bootstrapMethodsAttribute
                     = containedClass.findAttribute(Attributes.bootstrapMethods())
-                                    .orElse(new UnboundAttribute.EmptyBootstrapAttribute());
+                                    .orElse(EMPTY_BOOTSTRAP_ATTRIBUTE);
         }
 
         return bootstrapMethodsAttribute;
@@ -292,16 +286,19 @@ public final class ClassReaderImpl
 
     List<BootstrapMethodEntryImpl> bsmEntries() {
         if (bsmEntries == null) {
-            bsmEntries = new ArrayList<>();
             BootstrapMethodsAttribute attr = bootstrapMethodsAttribute();
             List<BootstrapMethodEntry> list = attr.bootstrapMethods();
-            if (!list.isEmpty()) {
+            if (list.isEmpty()) {
+                bsmEntries = List.of();
+            } else {
+                var entries = new ArrayList<BootstrapMethodEntryImpl>(list.size());
                 for (BootstrapMethodEntry bm : list) {
                     AbstractPoolEntry.MethodHandleEntryImpl handle = (AbstractPoolEntry.MethodHandleEntryImpl) bm.bootstrapMethod();
                     List<LoadableConstantEntry> args = bm.arguments();
                     int hash = BootstrapMethodEntryImpl.computeHashCode(handle, args);
-                    bsmEntries.add(new BootstrapMethodEntryImpl(this, bsmEntries.size(), hash, handle, args));
+                    entries.add(new BootstrapMethodEntryImpl(this, entries.size(), hash, handle, args));
                 }
+                bsmEntries = entries;
             }
         }
         return bsmEntries;
@@ -371,52 +368,54 @@ public final class ClassReaderImpl
     }
 
     @Override
+    @SuppressWarnings("unchecked")
     public <T extends PoolEntry> T entryByIndex(int index, Class<T> cls) {
         Objects.requireNonNull(cls);
         if (index <= 0 || index >= constantPoolCount) {
             throw new ConstantPoolException("Bad CP index: " + index);
         }
         PoolEntry info = cp[index];
-        if (info == null) {
-            int offset = cpOffset[index];
-            if (offset == 0) {
-                throw new ConstantPoolException("Unusable CP index: " + index);
-            }
-            int tag = readU1(offset);
-            if (!checkTag(tag, cls)) {
-                throw new ConstantPoolException(
-                        "Bad tag (" + tag + ") at index (" + index + ") position (" + offset + "), expected " + cls.getSimpleName());
-            }
-            final int q = offset + 1;
-            info = switch (tag) {
-                case TAG_UTF8 -> new AbstractPoolEntry.Utf8EntryImpl(this, index, buffer, q + 2, readU2(q));
-                case TAG_INTEGER -> new AbstractPoolEntry.IntegerEntryImpl(this, index, readInt(q));
-                case TAG_FLOAT -> new AbstractPoolEntry.FloatEntryImpl(this, index, readFloat(q));
-                case TAG_LONG -> new AbstractPoolEntry.LongEntryImpl(this, index, readLong(q));
-                case TAG_DOUBLE -> new AbstractPoolEntry.DoubleEntryImpl(this, index, readDouble(q));
-                case TAG_CLASS -> new AbstractPoolEntry.ClassEntryImpl(this, index, readEntry(q, AbstractPoolEntry.Utf8EntryImpl.class));
-                case TAG_STRING -> new AbstractPoolEntry.StringEntryImpl(this, index, readEntry(q, AbstractPoolEntry.Utf8EntryImpl.class));
-                case TAG_FIELDREF -> new AbstractPoolEntry.FieldRefEntryImpl(this, index, readEntry(q, AbstractPoolEntry.ClassEntryImpl.class),
-                        readEntry(q + 2, AbstractPoolEntry.NameAndTypeEntryImpl.class));
-                case TAG_METHODREF -> new AbstractPoolEntry.MethodRefEntryImpl(this, index, readEntry(q, AbstractPoolEntry.ClassEntryImpl.class),
-                        readEntry(q + 2, AbstractPoolEntry.NameAndTypeEntryImpl.class));
-                case TAG_INTERFACE_METHODREF -> new AbstractPoolEntry.InterfaceMethodRefEntryImpl(this, index, readEntry(q, AbstractPoolEntry.ClassEntryImpl.class),
-                        readEntry(q + 2, AbstractPoolEntry.NameAndTypeEntryImpl.class));
-                case TAG_NAME_AND_TYPE -> new AbstractPoolEntry.NameAndTypeEntryImpl(this, index, readEntry(q, AbstractPoolEntry.Utf8EntryImpl.class),
-                        readEntry(q + 2, AbstractPoolEntry.Utf8EntryImpl.class));
-                case TAG_METHOD_HANDLE -> new AbstractPoolEntry.MethodHandleEntryImpl(this, index, readU1(q),
-                                                                                     readEntry(q + 1, AbstractPoolEntry.AbstractMemberRefEntry.class));
-                case TAG_METHOD_TYPE -> new AbstractPoolEntry.MethodTypeEntryImpl(this, index, readEntry(q, AbstractPoolEntry.Utf8EntryImpl.class));
-                case TAG_DYNAMIC -> new AbstractPoolEntry.ConstantDynamicEntryImpl(this, index, readU2(q), readEntry(q + 2, AbstractPoolEntry.NameAndTypeEntryImpl.class));
-                case TAG_INVOKE_DYNAMIC -> new AbstractPoolEntry.InvokeDynamicEntryImpl(this, index, readU2(q), readEntry(q + 2, AbstractPoolEntry.NameAndTypeEntryImpl.class));
-                case TAG_MODULE -> new AbstractPoolEntry.ModuleEntryImpl(this, index, readEntry(q, AbstractPoolEntry.Utf8EntryImpl.class));
-                case TAG_PACKAGE -> new AbstractPoolEntry.PackageEntryImpl(this, index, readEntry(q, AbstractPoolEntry.Utf8EntryImpl.class));
-                default -> throw new ConstantPoolException(
-                        "Bad tag (" + tag + ") at index (" + index + ") position (" + offset + ")");
-            };
-            cp[index] = info;
+        if (info != null) {
+            return checkType(info, index, cls);
         }
-        return checkType(info, index, cls);
+        int offset = cpOffset[index];
+        if (offset == 0) {
+            throw new ConstantPoolException("Unusable CP index: " + index);
+        }
+        int tag = readU1(offset);
+        if (cls != PoolEntry.class && !checkTag(tag, cls)) {
+            throw new ConstantPoolException(
+                    "Bad tag (" + tag + ") at index (" + index + ") position (" + offset + "), expected " + cls.getSimpleName());
+        }
+        final int q = offset + 1;
+        info = switch (tag) {
+            case TAG_UTF8 -> new AbstractPoolEntry.Utf8EntryImpl(this, index, buffer, q + 2, readU2(q));
+            case TAG_INTEGER -> new AbstractPoolEntry.IntegerEntryImpl(this, index, readInt(q));
+            case TAG_FLOAT -> new AbstractPoolEntry.FloatEntryImpl(this, index, readFloat(q));
+            case TAG_LONG -> new AbstractPoolEntry.LongEntryImpl(this, index, readLong(q));
+            case TAG_DOUBLE -> new AbstractPoolEntry.DoubleEntryImpl(this, index, readDouble(q));
+            case TAG_CLASS -> new AbstractPoolEntry.ClassEntryImpl(this, index, readEntry(q, AbstractPoolEntry.Utf8EntryImpl.class));
+            case TAG_STRING -> new AbstractPoolEntry.StringEntryImpl(this, index, readEntry(q, AbstractPoolEntry.Utf8EntryImpl.class));
+            case TAG_FIELDREF -> new AbstractPoolEntry.FieldRefEntryImpl(this, index, readEntry(q, AbstractPoolEntry.ClassEntryImpl.class),
+                    readEntry(q + 2, AbstractPoolEntry.NameAndTypeEntryImpl.class));
+            case TAG_METHODREF -> new AbstractPoolEntry.MethodRefEntryImpl(this, index, readEntry(q, AbstractPoolEntry.ClassEntryImpl.class),
+                    readEntry(q + 2, AbstractPoolEntry.NameAndTypeEntryImpl.class));
+            case TAG_INTERFACE_METHODREF -> new AbstractPoolEntry.InterfaceMethodRefEntryImpl(this, index, readEntry(q, AbstractPoolEntry.ClassEntryImpl.class),
+                    readEntry(q + 2, AbstractPoolEntry.NameAndTypeEntryImpl.class));
+            case TAG_NAME_AND_TYPE -> new AbstractPoolEntry.NameAndTypeEntryImpl(this, index, readEntry(q, AbstractPoolEntry.Utf8EntryImpl.class),
+                    readEntry(q + 2, AbstractPoolEntry.Utf8EntryImpl.class));
+            case TAG_METHOD_HANDLE -> new AbstractPoolEntry.MethodHandleEntryImpl(this, index, readU1(q),
+                                                                                 readEntry(q + 1, AbstractPoolEntry.AbstractMemberRefEntry.class));
+            case TAG_METHOD_TYPE -> new AbstractPoolEntry.MethodTypeEntryImpl(this, index, readEntry(q, AbstractPoolEntry.Utf8EntryImpl.class));
+            case TAG_DYNAMIC -> new AbstractPoolEntry.ConstantDynamicEntryImpl(this, index, readU2(q), readEntry(q + 2, AbstractPoolEntry.NameAndTypeEntryImpl.class));
+            case TAG_INVOKE_DYNAMIC -> new AbstractPoolEntry.InvokeDynamicEntryImpl(this, index, readU2(q), readEntry(q + 2, AbstractPoolEntry.NameAndTypeEntryImpl.class));
+            case TAG_MODULE -> new AbstractPoolEntry.ModuleEntryImpl(this, index, readEntry(q, AbstractPoolEntry.Utf8EntryImpl.class));
+            case TAG_PACKAGE -> new AbstractPoolEntry.PackageEntryImpl(this, index, readEntry(q, AbstractPoolEntry.Utf8EntryImpl.class));
+            default -> throw new ConstantPoolException(
+                    "Bad tag (" + tag + ") at index (" + index + ") position (" + offset + ")");
+        };
+        cp[index] = info;
+        return (T) info;
     }
 
     public int skipAttributeHolder(int offset) {
