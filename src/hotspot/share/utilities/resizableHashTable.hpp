@@ -113,11 +113,13 @@ class ResizeableHashTable : public HashTableBase<
   }
 
   bool maybe_grow() {
+    static_assert(LOAD_FACTOR >= 0, "LOAD_FACTOR must be non-negative");
     unsigned old_size = BASE::_table_size;
     if (old_size >= _max_size) {
       return false;
     }
-    if (BASE::number_of_entries() / int(old_size) > LOAD_FACTOR) {
+    if (static_cast<uint64_t>(BASE::number_of_entries()) >=
+        static_cast<uint64_t>(old_size) * (static_cast<uint64_t>(LOAD_FACTOR) + 1)) {
       unsigned new_size = MIN2<unsigned>(calculate_resize(), _max_size);
       resize(new_size);
       return true;
