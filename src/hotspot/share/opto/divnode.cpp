@@ -377,8 +377,8 @@ static Node *transform_long_divide( PhaseGVN *phase, Node *dividend, jlong divis
     const Type *dt = phase->type(dividend);
     const TypeLong *dtl = dt->isa_long();
 
-    if (dtl && dtl->_lo > 0) {
-      // we don't need to round a positive dividend
+    if (dtl && dtl->_lo >= 0) {
+      // we don't need to round a non-negative dividend
       needs_rounding = false;
     } else if( dividend->Opcode() == Op_AndL ) {
       // An AND mask of sufficient size clears the low bits and
@@ -1014,6 +1014,45 @@ Node *DivDNode::Ideal(PhaseGVN *phase, bool can_reshape) {
   return (new MulDNode(in(1), phase->makecon(TypeD::make(reciprocal))));
 }
 
+template <typename TypeClass, typename Unsigned, typename Signed>
+static const Type* unsigned_div_value(PhaseGVN* phase, const Node* div) {
+  const Type* t1 = phase->type(div->in(1));
+  const Type* t2 = phase->type(div->in(2));
+  if (t1 == Type::TOP || t2 == Type::TOP) {
+    return Type::TOP;
+  }
+
+  if (t2 == TypeClass::ZERO) {
+    return Type::TOP;
+  }
+
+  if (t1 == TypeClass::ZERO) {
+    return TypeClass::ZERO;
+  }
+
+  // x/x == 1 since we always generate the dynamic divisor check for 0.
+  if (div->in(1) == div->in(2)) {
+    return TypeClass::ONE;
+  }
+
+  const Type* bot = div->bottom_type();
+  const TypeClass* i1 = (t1 == Type::BOTTOM) ? bot->cast<TypeClass>() : t1->cast<TypeClass>();
+  const TypeClass* i2 = (t2 == Type::BOTTOM) ? bot->cast<TypeClass>() : t2->cast<TypeClass>();
+
+  if (i1->is_con() && i2->is_con()) {
+    Unsigned dividend = static_cast<Unsigned>(i1->get_con());
+    Unsigned divisor = static_cast<Unsigned>(i2->get_con());
+    return TypeClass::make(static_cast<Signed>(dividend / divisor));
+  }
+
+  assert(i2->_uhi >= Unsigned(1), "divisor must not be constant zero");
+  Unsigned min_divisor = (i2->_ulo == Unsigned(0)) ? Unsigned(1) : i2->_ulo;
+  Unsigned max_divisor = i2->_uhi;
+  Unsigned ulo = i1->_ulo / max_divisor;
+  Unsigned uhi = i1->_uhi / min_divisor;
+  return TypeClass::make_unsigned(ulo, uhi, MAX2(i1->_widen, i2->_widen));
+}
+
 //=============================================================================
 //------------------------------Identity---------------------------------------
 // If the divisor is 1, we are an identity on the dividend.
@@ -1024,29 +1063,7 @@ Node* UDivINode::Identity(PhaseGVN* phase) {
 // A UDivINode divides its inputs.  The third input is a Control input, used to
 // prevent hoisting the divide above an unsafe test.
 const Type* UDivINode::Value(PhaseGVN* phase) const {
-  // Either input is TOP ==> the result is TOP
-  const Type *t1 = phase->type( in(1) );
-  const Type *t2 = phase->type( in(2) );
-  if( t1 == Type::TOP ) return Type::TOP;
-  if( t2 == Type::TOP ) return Type::TOP;
-
-  if (t2 == TypeInt::ZERO) {
-    return Type::TOP;
-  }
-
-  // x/x == 1 since we always generate the dynamic divisor check for 0.
-  if (in(1) == in(2)) {
-    return TypeInt::ONE;
-  }
-
-  // Either input is BOTTOM ==> the result is the local BOTTOM
-  const Type *bot = bottom_type();
-  if( (t1 == bot) || (t2 == bot) ||
-      (t1 == Type::BOTTOM) || (t2 == Type::BOTTOM) )
-    return bot;
-
-  // Otherwise we give up all hope
-  return TypeInt::INT;
+  return unsigned_div_value<TypeInt, juint, jint>(phase, this);
 }
 
 //------------------------------Idealize---------------------------------------
@@ -1064,29 +1081,7 @@ Node* UDivLNode::Identity(PhaseGVN* phase) {
 // A UDivLNode divides its inputs.  The third input is a Control input, used to
 // prevent hoisting the divide above an unsafe test.
 const Type* UDivLNode::Value(PhaseGVN* phase) const {
-  // Either input is TOP ==> the result is TOP
-  const Type *t1 = phase->type( in(1) );
-  const Type *t2 = phase->type( in(2) );
-  if( t1 == Type::TOP ) return Type::TOP;
-  if( t2 == Type::TOP ) return Type::TOP;
-
-  if (t2 == TypeLong::ZERO) {
-    return Type::TOP;
-  }
-
-  // x/x == 1 since we always generate the dynamic divisor check for 0.
-  if (in(1) == in(2)) {
-    return TypeLong::ONE;
-  }
-
-  // Either input is BOTTOM ==> the result is the local BOTTOM
-  const Type *bot = bottom_type();
-  if( (t1 == bot) || (t2 == bot) ||
-      (t1 == Type::BOTTOM) || (t2 == Type::BOTTOM) )
-    return bot;
-
-  // Otherwise we give up all hope
-  return TypeLong::LONG;
+  return unsigned_div_value<TypeLong, julong, jlong>(phase, this);
 }
 
 //------------------------------Idealize---------------------------------------
@@ -1339,10 +1334,12 @@ template <typename TypeClass, typename Unsigned, typename Signed>
 static const Type* unsigned_mod_value(PhaseGVN* phase, const Node* mod) {
   const Type* t1 = phase->type(mod->in(1));
   const Type* t2 = phase->type(mod->in(2));
-  if (t1 == Type::TOP) {
+  if (t1 == Type::TOP || t2 == Type::TOP) {
     return Type::TOP;
   }
-  if (t2 == Type::TOP) {
+
+  // Mod by zero?  Throw exception at runtime!
+  if (t2 == TypeClass::ZERO) {
     return Type::TOP;
   }
 
@@ -1355,31 +1352,23 @@ static const Type* unsigned_mod_value(PhaseGVN* phase, const Node* mod) {
     return TypeClass::ZERO;
   }
 
-  // Either input is BOTTOM ==> the result is the local BOTTOM
   const Type* bot = mod->bottom_type();
-  if ((t1 == bot) || (t2 == bot) ||
-      (t1 == Type::BOTTOM) || (t2 == Type::BOTTOM)) {
-    return bot;
-  }
-
-  const TypeClass* type_divisor = t2->cast<TypeClass>();
+  const TypeClass* type_dividend = (t1 == Type::BOTTOM) ? bot->cast<TypeClass>() : t1->cast<TypeClass>();
+  const TypeClass* type_divisor = (t2 == Type::BOTTOM) ? bot->cast<TypeClass>() : t2->cast<TypeClass>();
   if (type_divisor->is_con() && type_divisor->get_con() == 1) {
     return TypeClass::ZERO;
   }
 
-  // Mod by zero?  Throw an exception at runtime!
-  if (type_divisor->is_con() && type_divisor->get_con() == 0) {
-    return TypeClass::POS;
-  }
-
-  const TypeClass* type_dividend = t1->cast<TypeClass>();
   if (type_dividend->is_con() && type_divisor->is_con()) {
     Unsigned dividend = static_cast<Unsigned>(type_dividend->get_con());
     Unsigned divisor = static_cast<Unsigned>(type_divisor->get_con());
     return TypeClass::make(static_cast<Signed>(dividend % divisor));
   }
 
-  return bot;
+  assert(type_divisor->_uhi >= Unsigned(1), "divisor must not be constant zero");
+  Unsigned ulo = (type_dividend->_uhi < type_divisor->_ulo) ? type_dividend->_ulo : Unsigned(0);
+  Unsigned uhi = MIN2(type_dividend->_uhi, type_divisor->_uhi - Unsigned(1));
+  return TypeClass::make_unsigned(ulo, uhi, MAX2(type_dividend->_widen, type_divisor->_widen));
 }
 
 Node* UModINode::Ideal(PhaseGVN* phase, bool can_reshape) {
