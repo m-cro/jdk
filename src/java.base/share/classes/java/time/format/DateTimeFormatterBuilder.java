@@ -2598,9 +2598,12 @@ public final class DateTimeFormatterBuilder {
      * Pads the output to a fixed width.
      */
     static final class PadPrinterParserDecorator implements DateTimePrinterParser {
+        private static final int MAX_CACHED_PAD_WIDTH = 64;
+
         private final DateTimePrinterParser printerParser;
         private final int padWidth;
         private final char padChar;
+        private final String padding;
 
         /**
          * Constructor.
@@ -2614,6 +2617,8 @@ public final class DateTimeFormatterBuilder {
             this.printerParser = printerParser;
             this.padWidth = padWidth;
             this.padChar = padChar;
+            this.padding = (padWidth >= 2 && padWidth <= MAX_CACHED_PAD_WIDTH)
+                    ? String.valueOf(padChar).repeat(padWidth) : null;
         }
 
         @Override
@@ -2635,7 +2640,11 @@ public final class DateTimeFormatterBuilder {
                 buf.insert(preLen, padChar);
                 return true;
             }
-            buf.insert(preLen, String.valueOf(padChar).repeat(count));
+            if (padding != null) {
+                buf.insert(preLen, padding, 0, count);
+            } else {
+                buf.insert(preLen, String.valueOf(padChar).repeat(count));
+            }
             return true;
         }
 
@@ -3882,12 +3891,10 @@ public final class DateTimeFormatterBuilder {
             }
         }
 
-        @Override
-        public int parse(DateTimeParseContext context, CharSequence text, int position) {
-            // new context to avoid overwriting fields like year/month/day
+        private static CompositePrinterParser createParser(int fractionalDigits) {
             int minDigits = (fractionalDigits < 0 ? 0 : fractionalDigits);
             int maxDigits = (fractionalDigits < 0 ? 9 : fractionalDigits);
-            CompositePrinterParser parser = new DateTimeFormatterBuilder()
+            return new DateTimeFormatterBuilder()
                     .append(DateTimeFormatter.ISO_LOCAL_DATE).appendLiteral('T')
                     .appendValue(HOUR_OF_DAY, 2).appendLiteral(':')
                     .appendValue(MINUTE_OF_HOUR, 2).appendLiteral(':')
@@ -3895,7 +3902,28 @@ public final class DateTimeFormatterBuilder {
                     .appendFraction(NANO_OF_SECOND, minDigits, maxDigits, true)
                     .parseLenient()
                     .appendOffset("+HH", "Z")
-                    .toFormatter().toPrinterParser(false);
+                    .toFormatter(Locale.ROOT).toPrinterParser(false);
+        }
+
+        private static final class ParserCache {
+            private static final CompositePrinterParser[] PARSERS = new CompositePrinterParser[12];
+
+            static {
+                for (int fd = -2; fd <= 9; fd++) {
+                    if (fd != 0) {
+                        PARSERS[fd + 2] = createParser(fd);
+                    }
+                }
+            }
+        }
+
+        @Override
+        public int parse(DateTimeParseContext context, CharSequence text, int position) {
+            // new context to avoid overwriting fields like year/month/day
+            CompositePrinterParser parser = ParserCache.PARSERS[fractionalDigits + 2];
+            if (parser == null) {
+                parser = createParser(fractionalDigits);
+            }
             DateTimeParseContext newContext = context.copy();
             int pos = parser.parse(newContext, text, position);
             if (pos < 0) {
@@ -5124,8 +5152,13 @@ public final class DateTimeFormatterBuilder {
      * Prints or parses a localized pattern.
      */
     static final class LocalizedPrinterParser implements DateTimePrinterParser {
+        private record CacheKey(String chronoId, Locale locale,
+                                FormatStyle dateStyle, FormatStyle timeStyle,
+                                String requestedTemplate) {}
+
         /** Cache of formatters. */
-        private static final ConcurrentMap<String, DateTimeFormatter> FORMATTER_CACHE = new ConcurrentHashMap<>(16, 0.75f, 2);
+        private static final ConcurrentMap<CacheKey, DateTimeFormatter> FORMATTER_CACHE =
+                new ConcurrentHashMap<>(16, 0.75f, 2);
 
         private final FormatStyle dateStyle;
         private final FormatStyle timeStyle;
@@ -5181,8 +5214,7 @@ public final class DateTimeFormatterBuilder {
          * @throws IllegalArgumentException if the formatter cannot be found
          */
         private DateTimeFormatter formatter(Locale locale, Chronology chrono) {
-            String key = chrono.getId() + '|' + locale.toString() + '|' +
-                    (requestedTemplate != null ? requestedTemplate : Objects.toString(dateStyle) + timeStyle);
+            CacheKey key = new CacheKey(chrono.getId(), locale, dateStyle, timeStyle, requestedTemplate);
 
             return FORMATTER_CACHE.computeIfAbsent(key, k ->
                 new DateTimeFormatterBuilder()
@@ -5381,13 +5413,20 @@ public final class DateTimeFormatterBuilder {
             long value = Math.floorMod(hod, 24) * 60 + (moh != null ? Math.floorMod(moh, 60) : 0);
             Locale locale = context.getLocale();
             LocaleStore store = findDayPeriodStore(locale);
-            final long val = value;
-            final var map = DayPeriod.getDayPeriodMap(locale);
-            value = map.keySet().stream()
-                    .filter(k -> k.includes(val))
-                    .min(DayPeriod.DPCOMPARATOR)
-                    .map(map::get)
-                    .orElse(val / 720); // fall back to am/pm
+            var map = DayPeriod.getDayPeriodMap(locale);
+            Long bestValue = null;
+            long bestDuration = Long.MAX_VALUE;
+            for (Entry<DayPeriod, Long> entry : map.entrySet()) {
+                DayPeriod dp = entry.getKey();
+                if (dp.includes(value)) {
+                    long dur = dp.duration();
+                    if (bestValue == null || dur < bestDuration) {
+                        bestValue = entry.getValue();
+                        bestDuration = dur;
+                    }
+                }
+            }
+            value = bestValue != null ? bestValue : value / 720; // fall back to am/pm
             String text = store.getText(value, textStyle);
             buf.append(text);
             return true;
