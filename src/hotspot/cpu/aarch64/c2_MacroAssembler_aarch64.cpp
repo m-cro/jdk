@@ -2928,14 +2928,12 @@ void C2_MacroAssembler::vector_expand_neon(FloatRegister dst, FloatRegister src,
     ext(tmp2, size, tmp1, dst, vector_length_in_bytes - i);
     addv(dst, size, tmp2, dst);
   }
-  // tmp2 =  0  0 -1 -1  0  0 -1 -1  0  0 -1 -1  0  0 -1 -1
-  orr(tmp2, size, mask, mask);
-  // tmp2 =  0  0  8  7  0  0  6  5  0  0  4  3  0  0  2  1
-  bsl(tmp2, size, dst, tmp1);
   // tmp1 =  1  1  1  1  1  1  1  1  1  1  1  1  1  1  1  1
   movi(tmp1, size, 1);
+  // dst  =  7  7  7  6  5  5  5  4  3  3  3  2  1  1  1  0
+  subv(dst, size, dst, tmp1);
   // dst  = -1 -1  7  6 -1 -1  5  4 -1 -1  3  2 -1 -1  1  0
-  subv(dst, size, tmp2, tmp1);
+  orn(dst, size, dst, mask);
   // dst  =  0  0  8  7  0  0  6  5  0  0  4  3  0  0  2  1
   tbl(dst, size, src, 1, dst);
 }
