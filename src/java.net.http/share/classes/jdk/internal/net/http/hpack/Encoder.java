@@ -28,7 +28,7 @@ import jdk.internal.net.http.hpack.HPACK.Logger;
 
 import java.nio.ByteBuffer;
 import java.nio.ReadOnlyBufferException;
-import java.util.LinkedList;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -392,7 +392,7 @@ public class Encoder {
     private boolean prependWithCapacityUpdate(ByteBuffer headerBlock) {
         if (capacityUpdate) {
             if (!configuredCapacityUpdate) {
-                List<Integer> sizes = new LinkedList<>();
+                List<Integer> sizes = new ArrayList<>(2);
                 if (minCapacity < currCapacity) {
                     sizes.add((int) minCapacity);
                     if (minCapacity != lastCapacity) {

@@ -26,9 +26,9 @@ package jdk.internal.net.http.hpack;
 
 import jdk.internal.net.http.hpack.HPACK.Logger;
 
+import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.HashMap;
-import java.util.LinkedList;
 import java.util.Map;
 
 /*
@@ -103,28 +103,40 @@ final class HeaderTable extends SimpleHeaderTable {
     // Long.MAX_VALUE :-)
     //
 
+    private record StaticEntry(int firstIndex, Map<String, Integer> values) { }
+
     /* An immutable map of static header fields' indexes */
-    private static final Map<String, Map<String, Integer>> staticIndexes;
+    private static final Map<String, StaticEntry> staticIndexes;
 
     static {
         Map<String, Map<String, Integer>> map
                 = HashMap.newHashMap(STATIC_TABLE_LENGTH);
+        Map<String, Integer> firstIndexes
+                = HashMap.newHashMap(STATIC_TABLE_LENGTH);
         for (int i = 1; i <= STATIC_TABLE_LENGTH; i++) {
             HeaderField f = staticTable.get(i);
+            firstIndexes.putIfAbsent(f.name, i);
             Map<String, Integer> values
                     = map.computeIfAbsent(f.name, k -> new HashMap<>());
             values.put(f.value, i);
         }
         // create an immutable deep copy
-        Map<String, Map<String, Integer>> copy = HashMap.newHashMap(map.size());
+        Map<String, StaticEntry> copy = HashMap.newHashMap(map.size());
         for (Map.Entry<String, Map<String, Integer>> e : map.entrySet()) {
-            copy.put(e.getKey(), Map.copyOf(e.getValue()));
+            String name = e.getKey();
+            copy.put(name, new StaticEntry(firstIndexes.get(name),
+                                           Map.copyOf(e.getValue())));
         }
         staticIndexes = Map.copyOf(copy);
     }
 
+    private static final class NameEntry {
+        final Map<String, Deque<Long>> values = new HashMap<>();
+        long lastCounter;
+    }
+
     //                name  ->    (value ->    [index])
-    private final Map<String, Map<String, Deque<Long>>> map;
+    private final Map<String, NameEntry> map;
     private long counter = 1;
 
     public HeaderTable(int maxSize, Logger logger) {
@@ -155,9 +167,9 @@ final class HeaderTable extends SimpleHeaderTable {
         String v = value.toString();
 
         // 1. Try exact match in the static region
-        Map<String, Integer> values = staticIndexes.get(n);
-        if (values != null) {
-            Integer idx = values.get(v);
+        StaticEntry staticEntry = staticIndexes.get(n);
+        if (staticEntry != null) {
+            Integer idx = staticEntry.values.get(v);
             if (idx != null) {
                 return idx;
             }
@@ -166,31 +178,25 @@ final class HeaderTable extends SimpleHeaderTable {
         int didx = search(n, v);
         if (didx > 0) {
             return STATIC_TABLE_LENGTH + didx;
+        } else if (staticEntry != null) {
+            // 3. Return name match from the static region
+            return -staticEntry.firstIndex;
         } else if (didx < 0) {
-            if (values != null) {
-                // 3. Return name match from the static region
-                return -values.values().iterator().next(); // Iterator allocation
-            } else {
-                // 4. Return name match from the dynamic region
-                return -STATIC_TABLE_LENGTH + didx;
-            }
+            // 4. Return name match from the dynamic region
+            return -STATIC_TABLE_LENGTH + didx;
         } else {
-            if (values != null) {
-                // 3. Return name match from the static region
-                return -values.values().iterator().next(); // Iterator allocation
-            } else {
-                return 0;
-            }
+            return 0;
         }
     }
 
     @Override
     protected void add(HeaderField f) {
         super.add(f);
-        Map<String, Deque<Long>> values = map.computeIfAbsent(f.name, k -> new HashMap<>());
-        Deque<Long> indexes = values.computeIfAbsent(f.value, k -> new LinkedList<>());
+        NameEntry entry = map.computeIfAbsent(f.name, k -> new NameEntry());
+        Deque<Long> indexes = entry.values.computeIfAbsent(f.value, k -> new ArrayDeque<>());
         long counterSnapshot = counter++;
         indexes.add(counterSnapshot);
+        entry.lastCounter = counterSnapshot;
         assert indexesUniqueAndOrdered(indexes);
     }
 
@@ -207,24 +213,24 @@ final class HeaderTable extends SimpleHeaderTable {
     }
 
     int search(String name, String value) {
-        Map<String, Deque<Long>> values = map.get(name);
-        if (values == null) {
+        NameEntry entry = map.get(name);
+        if (entry == null) {
             return 0;
         }
-        Deque<Long> indexes = values.get(value);
+        Deque<Long> indexes = entry.values.get(value);
         if (indexes != null) {
             return (int) (counter - indexes.peekLast());
         } else {
-            assert !values.isEmpty();
-            Long any = values.values().iterator().next().peekLast(); // Iterator allocation
-            return -(int) (counter - any);
+            assert !entry.values.isEmpty();
+            return -(int) (counter - entry.lastCounter);
         }
     }
 
     @Override
     protected HeaderField remove() {
         HeaderField f = super.remove();
-        Map<String, Deque<Long>> values = map.get(f.name);
+        NameEntry entry = map.get(f.name);
+        Map<String, Deque<Long>> values = entry.values;
         Deque<Long> indexes = values.get(f.value);
         Long index = indexes.pollFirst();
         if (indexes.isEmpty()) {
