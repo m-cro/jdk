@@ -45,6 +45,8 @@
 #include "utilities/accessFlags.hpp"
 #include "utilities/exceptions.hpp"
 #include "utilities/ostream.hpp"
+#include "utilities/quickSort.hpp"
+#include "utilities/resizableHashTable.hpp"
 
 typedef enum { QUALIFIED, DISQUALIFIED } QualifiedState;
 
@@ -609,6 +611,27 @@ class EmptyVtableSlot : public ResourceObj {
   }
 };
 
+struct EmptyVtableSlotKey {
+  Symbol* _name;
+  Symbol* _signature;
+
+  EmptyVtableSlotKey(Symbol* name, Symbol* signature) :
+    _name(name), _signature(signature) {}
+
+  static unsigned hash(EmptyVtableSlotKey const& key) {
+    return key._name->identity_hash() ^ key._signature->identity_hash();
+  }
+
+  static bool equals(EmptyVtableSlotKey const& a, EmptyVtableSlotKey const& b) {
+    return a._name == b._name && a._signature == b._signature;
+  }
+};
+
+using EmptyVtableSlotSet = ResizeableHashTable<EmptyVtableSlotKey, bool,
+                                               AnyObj::RESOURCE_AREA, mtInternal,
+                                               &EmptyVtableSlotKey::hash,
+                                               &EmptyVtableSlotKey::equals>;
+
 static bool already_in_vtable_slots(GrowableArray<EmptyVtableSlot*>* slots, Method* m) {
   bool found = false;
   for (int j = 0; j < slots->length(); ++j) {
@@ -626,11 +649,32 @@ static void find_empty_vtable_slots(GrowableArray<EmptyVtableSlot*>* slots,
 
   assert(klass != nullptr, "Must be valid class");
 
+  static const int slot_set_threshold = 16;
+  EmptyVtableSlotSet* slot_set = nullptr;
+  auto contains_slot = [&](Method* m) {
+    if (slot_set != nullptr) {
+      return slot_set->contains(EmptyVtableSlotKey(m->name(), m->signature()));
+    }
+    return already_in_vtable_slots(slots, m);
+  };
+  auto add_slot = [&](Method* m) {
+    slots->append(new EmptyVtableSlot(m));
+    if (slot_set != nullptr) {
+      slot_set->put(EmptyVtableSlotKey(m->name(), m->signature()), true);
+    } else if (slots->length() > slot_set_threshold) {
+      slot_set = new EmptyVtableSlotSet(64, 0x3fffffffu);
+      for (int j = 0; j < slots->length(); ++j) {
+        EmptyVtableSlot* s = slots->at(j);
+        slot_set->put(EmptyVtableSlotKey(s->name(), s->signature()), true);
+      }
+    }
+  };
+
   // All miranda methods are obvious candidates
   for (int i = 0; i < mirandas->length(); ++i) {
     Method* m = mirandas->at(i).resolve();
-    if (!already_in_vtable_slots(slots, m)) {
-      slots->append(new EmptyVtableSlot(m));
+    if (!contains_slot(m)) {
+      add_slot(m);
     }
   }
 
@@ -645,10 +689,10 @@ static void find_empty_vtable_slots(GrowableArray<EmptyVtableSlot*>* slots,
         // default method processing that occurred on behalf of our superclass,
         // so it's a method we want to re-examine in this new context.  That is,
         // unless we have a real implementation of it in the current class.
-        if (!already_in_vtable_slots(slots, m)) {
+        if (!contains_slot(m)) {
           Method *impl = klass->lookup_method(m->name(), m->signature());
           if (impl == nullptr || impl->is_overpass() || impl->is_static()) {
-            slots->append(new EmptyVtableSlot(m));
+            add_slot(m);
           }
         }
       }
@@ -658,12 +702,12 @@ static void find_empty_vtable_slots(GrowableArray<EmptyVtableSlot*>* slots,
     if (super->default_methods() != nullptr) {
       for (int i = 0; i < super->default_methods()->length(); ++i) {
         Method* m = super->default_methods()->at(i);
-        if (!already_in_vtable_slots(slots, m)) {
+        if (!contains_slot(m)) {
           // m is a method that we need to re-examine, unless we have a valid concrete
           // implementation in the current class - see FindMethodsByErasedSig::visit.
           Method* impl = klass->lookup_method(m->name(), m->signature());
           if (impl == nullptr || impl->is_overpass() || impl->is_static() || impl->is_private()) {
-            slots->append(new EmptyVtableSlot(m));
+            add_slot(m);
           }
         }
       }
@@ -1022,22 +1066,16 @@ static void create_default_methods(InstanceKlass* klass,
   klass->create_new_default_vtable_indices(new_size, CHECK);
 }
 
+static int compare_method_names(Method* a, Method* b) {
+  return a->name()->fast_compare(b->name());
+}
+
 static void sort_methods(GrowableArray<Method*>* methods) {
   // Note that this must sort using the same key as is used for sorting
   // methods in InstanceKlass.
-  bool sorted = true;
-  for (int i = methods->length() - 1; i > 0; --i) {
-    for (int j = 0; j < i; ++j) {
-      Method* m1 = methods->at(j);
-      Method* m2 = methods->at(j + 1);
-      if ((uintptr_t)m1->name() > (uintptr_t)m2->name()) {
-        methods->at_put(j, m2);
-        methods->at_put(j + 1, m1);
-        sorted = false;
-      }
-    }
-    if (sorted) break;
-    sorted = true;
+  if (methods->length() > 1) {
+    QuickSort::sort(methods->adr_at(0), static_cast<size_t>(methods->length()),
+                    compare_method_names);
   }
 #ifdef ASSERT
   uintptr_t prev = 0;
