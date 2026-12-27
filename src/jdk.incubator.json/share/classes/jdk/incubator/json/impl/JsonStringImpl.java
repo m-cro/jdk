@@ -56,18 +56,24 @@ public final class JsonStringImpl implements JsonString, JsonValueSupport {
     // It always conforms to JSON syntax. If created by parsing a JSON text,
     // it matches the original text exactly. If created via the factory method,
     // non-conformant characters are properly escaped.
-    private final LazyConstant<String> jsonStr = LazyConstant.of(this::initJsonStr);
+    private String jsonStr;
 
     // The String instance returned by `asString()`. Escaped characters are unescaped.
-    private final LazyConstant<String> value = LazyConstant.of(this::unescape);
+    private final String factoryValue;
+    private String value;
 
-    // LazyConstants initializers
-    private String initJsonStr() {
-        return new String(doc, startOffset, endOffset - startOffset);
+    public JsonStringImpl(String src) {
+        this.doc = null;
+        this.fromFactory = true;
+        this.startOffset = -1;
+        this.endOffset = -1;
+        this.hasEscape = false;
+        this.factoryValue = src;
     }
 
     public JsonStringImpl(char[] doc, boolean factory, int start, int end, boolean escape) {
         this.doc = doc;
+        this.factoryValue = null;
         fromFactory = factory;
         startOffset = start;
         endOffset = end;
@@ -76,7 +82,15 @@ public final class JsonStringImpl implements JsonString, JsonValueSupport {
 
     @Override
     public String asString() {
-        return value.get();
+        if (factoryValue != null) {
+            return factoryValue;
+        }
+        String v = value;
+        if (v == null) {
+            v = unescape();
+            value = v;
+        }
+        return v;
     }
 
     @Override
@@ -91,7 +105,38 @@ public final class JsonStringImpl implements JsonString, JsonValueSupport {
 
     @Override
     public String toString() {
-        return jsonStr.get();
+        String s = jsonStr;
+        if (s == null) {
+            if (fromFactory) {
+                String v = asString();
+                if (v.isEmpty()) {
+                    s = "\"\"";
+                } else {
+                    StringBuilder sb = new StringBuilder(v.length() + 2);
+                    sb.append('"');
+                    Utils.appendEscaped(sb, v);
+                    sb.append('"');
+                    s = sb.toString();
+                }
+            } else {
+                s = new String(doc, startOffset, endOffset - startOffset);
+            }
+            jsonStr = s;
+        }
+        return s;
+    }
+
+    void appendTo(StringBuilder sb) {
+        String s = jsonStr;
+        if (s != null) {
+            sb.append(s);
+        } else if (!fromFactory) {
+            sb.append(doc, startOffset, endOffset - startOffset);
+        } else {
+            sb.append('"');
+            Utils.appendEscaped(sb, asString());
+            sb.append('"');
+        }
     }
 
     /*
@@ -100,18 +145,30 @@ public final class JsonStringImpl implements JsonString, JsonValueSupport {
      * As a result of un-escaping, the resultant String may not be JSON conformant.
      */
     private String unescape() {
-        // If no escapes exist, produce from doc directly without un-escaping
+        // If no escapes exist, produce directly without un-escaping
         if (!hasEscape) {
-            var ret = toString(); // Also loads JSON String value
-            return ret.substring(1, ret.length() - 1);
+            int len = endOffset - startOffset - 2;
+            if (len == 0) {
+                return "";
+            }
+            String s = jsonStr;
+            if (s != null) {
+                return s.substring(1, s.length() - 1);
+            }
+            return new String(doc, startOffset + 1, len);
         }
 
         // Unescape any escape sequences that exist and build the new String value
-        StringBuilder sb = new StringBuilder(endOffset - startOffset - 2);
-        var escape = false;
-        for (int offset = startOffset + 1; offset < endOffset - 1; offset++) {
-            var c = doc[offset];
-            if (escape) {
+        char[] d = this.doc;
+        int runStart = startOffset + 1;
+        int end = endOffset - 1;
+        StringBuilder sb = new StringBuilder(end - runStart);
+        for (int offset = runStart; offset < end; offset++) {
+            if (d[offset] == '\\') {
+                if (offset > runStart) {
+                    sb.append(d, runStart, offset - runStart);
+                }
+                char c = d[++offset];
                 switch (c) {
                     case '"', '\\', '/' -> {}
                     case 'b' -> c = '\b';
@@ -120,17 +177,20 @@ public final class JsonStringImpl implements JsonString, JsonValueSupport {
                     case 'r' -> c = '\r';
                     case 't' -> c = '\t';
                     case 'u' -> {
-                        // Will not throw NFE, text parse already validated input
-                        c = (char) Integer.parseInt(new String(doc, offset + 1, 4), 16);
+                        // The parser has already validated the hex digits.
+                        c = (char) ((Utils.hexDigit(d[offset + 1]) << 12)
+                                | (Utils.hexDigit(d[offset + 2]) << 8)
+                                | (Utils.hexDigit(d[offset + 3]) << 4)
+                                | Utils.hexDigit(d[offset + 4]));
                         offset += 4;
                     }
                 }
-                escape = false;
-            } else if (c == '\\') {
-                escape = true;
-                continue;
+                sb.append(c);
+                runStart = offset + 1;
             }
-            sb.append(c);
+        }
+        if (end > runStart) {
+            sb.append(d, runStart, end - runStart);
         }
         return sb.toString();
     }

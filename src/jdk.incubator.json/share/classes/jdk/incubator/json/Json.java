@@ -121,10 +121,12 @@ public final class Json {
     public static String toDisplayString(JsonValue value, String indent) {
         Objects.requireNonNull(value);
         Objects.requireNonNull(indent);
-        if (!indent.chars().allMatch(c ->
-            c == ' ' || c == '\t' || c == '\n' || c == '\r')) {
-            throw new IllegalArgumentException("indent contains non-insignificant" +
-                " whitespace: " + indent);
+        for (int i = 0, len = indent.length(); i < len; i++) {
+            char c = indent.charAt(i);
+            if (c != ' ' && c != '\t' && c != '\n' && c != '\r') {
+                throw new IllegalArgumentException("indent contains non-insignificant" +
+                    " whitespace: " + indent);
+            }
         }
         return JsonGenerator.toDisplayString(value, indent);
     }

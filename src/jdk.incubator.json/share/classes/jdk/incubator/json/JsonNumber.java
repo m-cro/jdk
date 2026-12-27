@@ -108,8 +108,7 @@ public non-sealed interface JsonNumber extends JsonValue {
         if (!Double.isFinite(num)) {
             throw new IllegalArgumentException("Not a valid JSON number");
         }
-        var str = Double.toString(num);
-        return new JsonNumberImpl(str.toCharArray(), true, 0, str.length(), str.indexOf('.'), str.indexOf('E'));
+        return new JsonNumberImpl(num);
     }
 
     /**
@@ -121,8 +120,7 @@ public non-sealed interface JsonNumber extends JsonValue {
      * @return a {@code JsonNumber} created from the {@code int} value
      */
     static JsonNumber of(int num) {
-        var str = Integer.toString(num);
-        return new JsonNumberImpl(str.toCharArray(), true, 0, str.length(), -1, -1);
+        return new JsonNumberImpl((long) num);
     }
 
     /**
@@ -134,8 +132,7 @@ public non-sealed interface JsonNumber extends JsonValue {
      * @return a {@code JsonNumber} created from the {@code long} value
      */
     static JsonNumber of(long num) {
-        var str = Long.toString(num);
-        return new JsonNumberImpl(str.toCharArray(), true, 0, str.length(), -1, -1);
+        return new JsonNumberImpl(num);
     }
 
     /**
@@ -150,11 +147,10 @@ public non-sealed interface JsonNumber extends JsonValue {
      * @return a {@code JsonNumber} created from the {@code String} value
      */
     static JsonNumber of(String num) {
-        try {
-            if (Json.parse(num) instanceof JsonNumberImpl jn) {
-                return jn.toFactoryValue();
-            }
-        } catch (JsonParseException _) {}
+        var jn = JsonNumberImpl.parseFactoryNumber(num);
+        if (jn != null) {
+            return jn;
+        }
         throw new IllegalArgumentException("Not a JSON number");
     }
 

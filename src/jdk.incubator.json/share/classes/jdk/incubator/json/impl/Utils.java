@@ -35,6 +35,7 @@ import jdk.incubator.json.JsonString;
 import jdk.incubator.json.JsonValue;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 
@@ -46,46 +47,77 @@ public final class Utils {
     // Non instantiable
     private Utils() {}
 
+    private static final String[] CONTROL_ESCAPES = new String[32];
+    private static final byte[] HEX_DIGITS = new byte[128];
+
+    static {
+        for (int i = 0; i < 32; i++) {
+            CONTROL_ESCAPES[i] = switch (i) {
+                case '\b' -> "\\b";
+                case '\f' -> "\\f";
+                case '\n' -> "\\n";
+                case '\r' -> "\\r";
+                case '\t' -> "\\t";
+                default -> String.format(Locale.ROOT, "\\u%04X", i);
+            };
+        }
+        Arrays.fill(HEX_DIGITS, (byte) -1);
+        for (int i = 0; i <= 9; i++) {
+            HEX_DIGITS['0' + i] = (byte) i;
+        }
+        for (int i = 0; i < 6; i++) {
+            HEX_DIGITS['a' + i] = (byte) (10 + i);
+            HEX_DIGITS['A' + i] = (byte) (10 + i);
+        }
+    }
+
+    static int hexDigit(char c) {
+        return c < 128 ? HEX_DIGITS[c] : -1;
+    }
+
     /*
      * Escapes a String to ensure it is a valid JSON String.
      * Backslash, double quote, and control chars are escaped.
      */
     public static String escape(String str) {
-        StringBuilder sb = null; // Lazy init
-        for (int i = 0; i < str.length(); i++) {
+        int len = str.length();
+        for (int i = 0; i < len; i++) {
             char c = str.charAt(i);
-            // Does not require escaping
-            if (c >= 32 && c != '\\' && c != '"') {
-                if (sb != null) {
-                    sb.append(c);
-                }
-            // Requires escaping
-            } else {
-                if (sb == null) {
-                    sb = new StringBuilder(str.length()).append(str, 0, i);
-                }
-                sb.append('\\');
-                // Non-control characters
-                if (c == '\\' || c == '"') {
-                    sb.append(c);
-                // 2 Char escapes (Control characters)
-                } else if (c == '\b') {
-                    sb.append('b');
-                } else if (c == '\f') {
-                    sb.append('f');
-                } else if (c == '\n') {
-                    sb.append('n');
-                } else if (c == '\r') {
-                    sb.append('r');
-                } else if (c == '\t') {
-                    sb.append('t');
-                } else {
-                    // All other chars requiring Unicode escape sequence
-                    sb.append('u').append(String.format("%04X", (int) c));
-                }
+            if (c < 32 || c == '\\' || c == '"') {
+                StringBuilder sb = new StringBuilder(len > Integer.MAX_VALUE - 16 ? len : len + 16);
+                sb.append(str, 0, i);
+                appendEscapedFrom(sb, str, i, len);
+                return sb.toString();
             }
         }
-        return sb == null ? str : sb.toString();
+        return str;
+    }
+
+    public static void appendEscaped(StringBuilder sb, String str) {
+        appendEscapedFrom(sb, str, 0, str.length());
+    }
+
+    private static void appendEscapedFrom(StringBuilder sb, String str, int start, int len) {
+        int runStart = start;
+        for (int i = start; i < len; i++) {
+            char c = str.charAt(i);
+            if (c < 32) {
+                if (i > runStart) {
+                    sb.append(str, runStart, i);
+                }
+                sb.append(CONTROL_ESCAPES[c]);
+                runStart = i + 1;
+            } else if (c == '\\' || c == '"') {
+                if (i > runStart) {
+                    sb.append(str, runStart, i);
+                }
+                sb.append('\\').append(c);
+                runStart = i + 1;
+            }
+        }
+        if (len > runStart) {
+            sb.append(str, runStart, len);
+        }
     }
 
     public static JsonValueException composeError(JsonValue jv, String message) {
@@ -103,7 +135,7 @@ public final class Utils {
             case JsonNumber _ -> "JsonNumber";
             case JsonString _ -> "JsonString";
         };
-        return composeError(jv, "%s is not a %s.".formatted(actual, expected.getSimpleName()));
+        return composeError(jv, actual + " is not a " + expected.getSimpleName() + ".");
     }
 
     static String getParsingPath(int offset, char[] doc, boolean structural) {
@@ -209,6 +241,14 @@ public final class Utils {
             return offset;
         }
 
+        private boolean isEscaped(int quoteOffset) {
+            int backslashes = 0;
+            for (int i = quoteOffset - 1; i >= 0 && doc[i] == '\\'; i--) {
+                backslashes++;
+            }
+            return (backslashes & 1) != 0;
+        }
+
         // Backtracking from an element in a JsonArray either expects a ',' or '['
         // E.g. " [ val ... " or " [ foo, val "
         private int arrayNode(int offset, List<String> pathParts) {
@@ -219,7 +259,7 @@ public final class Utils {
             while (offset > 0) {
                 var c = doc[offset];
                 if (inString) {
-                    if (c == '"' && doc[offset - 1] != '\\') {
+                    if (c == '"' && !isEscaped(offset)) {
                         inString = false;
                     }
                 } else {
@@ -263,7 +303,7 @@ public final class Utils {
                 if (c == '"' && !inName) {
                     nameEnd = offset;
                     inName = true;
-                } else if (c == '"' && doc[offset - 1] != '\\') {
+                } else if (c == '"' && !isEscaped(offset)) {
                     // Pre-escape check should not throw AIOOBE because guaranteed
                     // to have enclosing opening bracket
                     nameStart = offset + 1;
@@ -281,7 +321,7 @@ public final class Utils {
             while (offset > 0) {
                 var c = doc[offset];
                 if (inString) {
-                    if (c == '"' && doc[offset - 1] != '\\') {
+                    if (c == '"' && !isEscaped(offset)) {
                         inString = false;
                     }
                 } else {

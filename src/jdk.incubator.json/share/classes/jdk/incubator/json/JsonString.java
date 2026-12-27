@@ -28,7 +28,6 @@ package jdk.incubator.json;
 import java.util.Objects;
 
 import jdk.incubator.json.impl.JsonStringImpl;
-import jdk.incubator.json.impl.Utils;
 
 /**
  * The interface that represents JSON string.
@@ -67,9 +66,7 @@ public non-sealed interface JsonString extends JsonValue {
      * @throws NullPointerException if {@code src} is {@code null}
      */
     static JsonString of(String src) {
-        var escaped = '"' + Utils.escape(Objects.requireNonNull(src)) + '"';
-        return new JsonStringImpl(escaped.toCharArray(), true, 0, escaped.length(),
-                escaped.length() != src.length() + 2);
+        return new JsonStringImpl(Objects.requireNonNull(src));
     }
 
     /**

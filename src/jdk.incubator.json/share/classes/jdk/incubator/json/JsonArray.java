@@ -26,6 +26,7 @@
 package jdk.incubator.json;
 
 import java.util.List;
+import java.util.Objects;
 
 import jdk.incubator.json.impl.JsonArrayImpl;
 
@@ -69,6 +70,10 @@ public non-sealed interface JsonArray extends JsonValue {
      *      any values that are {@code null}
      */
     static JsonArray of(List<? extends JsonValue> src) {
+        Objects.requireNonNull(src);
+        if (src.isEmpty()) {
+            return JsonArrayImpl.EMPTY;
+        }
         return new JsonArrayImpl(src);
     }
 }

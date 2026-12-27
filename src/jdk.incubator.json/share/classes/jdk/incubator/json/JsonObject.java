@@ -97,6 +97,9 @@ public non-sealed interface JsonObject extends JsonValue {
      */
     static JsonObject of(Map<String, ? extends JsonValue> map) {
         Objects.requireNonNull(map);
+        if (map.isEmpty()) {
+            return JsonObjectImpl.EMPTY;
+        }
 
         LinkedHashMap<String, JsonValue> m = LinkedHashMap.newLinkedHashMap(map.size());
         for (var e : map.entrySet()) {

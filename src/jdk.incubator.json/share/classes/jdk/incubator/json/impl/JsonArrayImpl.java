@@ -25,8 +25,11 @@
 
 package jdk.incubator.json.impl;
 
+import java.util.AbstractList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
+import java.util.RandomAccess;
 
 import jdk.incubator.json.JsonArray;
 import jdk.incubator.json.JsonValue;
@@ -45,6 +48,8 @@ import jdk.incubator.json.JsonValue;
  */
 public final class JsonArrayImpl implements JsonArray, JsonValueSupport {
 
+    public static final JsonArrayImpl EMPTY = new JsonArrayImpl(List.of(), -1, null, true);
+
     private final List<JsonValue> theValues;
     private final int offset;
     private final char[] doc;
@@ -57,6 +62,53 @@ public final class JsonArrayImpl implements JsonArray, JsonValueSupport {
         theValues = List.copyOf(from);
         offset = o;
         doc = d;
+    }
+
+    private JsonArrayImpl(List<JsonValue> trusted, int o, char[] d, boolean ignored) {
+        theValues = trusted;
+        offset = o;
+        doc = d;
+    }
+
+    static JsonArrayImpl empty(int o, char[] d) {
+        return new JsonArrayImpl(List.of(), o, d, true);
+    }
+
+    static JsonArrayImpl fromTrustedArray(JsonValue[] buf, int size, int o, char[] d) {
+        List<JsonValue> list = switch (size) {
+            case 0 -> List.of();
+            case 1 -> List.of(buf[0]);
+            case 2 -> List.of(buf[0], buf[1]);
+            default -> new ImmutableArrayList(size == buf.length ? buf : Arrays.copyOf(buf, size));
+        };
+        return new JsonArrayImpl(list, o, d, true);
+    }
+
+    List<JsonValue> list() {
+        return theValues;
+    }
+
+    private static final class ImmutableArrayList extends AbstractList<JsonValue> implements RandomAccess {
+        private final JsonValue[] elements;
+
+        ImmutableArrayList(JsonValue[] elements) {
+            this.elements = elements;
+        }
+
+        @Override
+        public JsonValue get(int index) {
+            return elements[index];
+        }
+
+        @Override
+        public int size() {
+            return elements.length;
+        }
+
+        @Override
+        public Object[] toArray() {
+            return Arrays.copyOf(elements, elements.length, Object[].class);
+        }
     }
 
     // Conversion override
