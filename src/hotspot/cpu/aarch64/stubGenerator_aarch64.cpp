@@ -12817,10 +12817,148 @@ class StubGenerator: public StubCodeGenerator {
     pack_26(U_0, U_1, U_2, acc_start);
 
     static constexpr int BLOCK_LENGTH = 16;
-    Label DONE, LOOP;
+    Label DONE, LOOP2, LOOP, FINAL_REDUCE;
 
     __ cmp(length, checked_cast<u1>(BLOCK_LENGTH));
-    __ br(Assembler::LT, DONE); {
+    __ br(Assembler::LT, DONE);
+
+    // For 4+ blocks (length >= 64), precompute Q = R^2 mod (2^130 - 5) and
+    // process two blocks per iteration via 2-way Horner:
+    //   U' = ((U + M0) * R^2 + M1 * R) mod (2^130 - 5).
+    // Unlike R, Q does not have zero top-4-bit nibbles, so S * Q uses full
+    // carry propagation across all limbs while M1 * R stays independent.
+    __ cmp(length, (u1)(4 * BLOCK_LENGTH));
+    __ br(Assembler::LT, LOOP);
+    {
+      const Register Q_0 = *++regs, Q_1 = *++regs, Q_2 = *++regs;
+      const Register S_0 = *++regs, S_1 = *++regs, S_2 = *++regs;
+      const Register T_0 = *++regs, T_1 = *++regs;
+      const Register P_3 = *++regs, P_4 = *++regs;
+      const Register t0  = *++regs, t1  = *++regs, t2  = *++regs, t3 = *++regs;
+
+      // Compute Q = R^2 mod (2^130 - 5) from R = R_1:R_0 (top 4 bits of each word are 0).
+      wide_mul(Q_0, t0, R_0, R_0);
+      wide_mul(Q_2, t3, R_1, R_1);
+      wide_mul(t2, t1, R_0, R_1);
+      __ adds(Q_1, t0, t2);
+      __ adcs(Q_2, Q_2, t1);
+      __ adc(t3, t3, zr);
+      __ adds(Q_1, Q_1, t2);
+      __ adcs(Q_2, Q_2, t1);
+      __ adc(t3, t3, zr);
+
+      // Fold (t3:Q_2:Q_1:Q_0) mod (2^130 - 5): hi = (t3:Q_2) >> 2, add 4*hi + hi.
+      __ andr(t0, Q_2, (uint64_t)-4);
+      __ lsr(t1, Q_2, 2);
+      __ orr(t1, t1, t3, Assembler::LSL, 62);
+      __ lsr(t2, t3, 2);
+      __ andr(Q_2, Q_2, (u1)3);
+      __ adds(Q_0, Q_0, t0);
+      __ adcs(Q_1, Q_1, t3);
+      __ adc(Q_2, Q_2, zr);
+      __ adds(Q_0, Q_0, t1);
+      __ adcs(Q_1, Q_1, t2);
+      __ adc(Q_2, Q_2, zr);
+      __ lsr(rscratch1, Q_2, 2);
+      __ add(rscratch1, rscratch1, rscratch1, Assembler::LSL, 2);
+      __ andr(Q_2, Q_2, (u1)3);
+      __ adds(Q_0, Q_0, rscratch1);
+      __ adcs(Q_1, Q_1, zr);
+      __ adc(Q_2, Q_2, zr);
+
+      __ align(OptoLoopAlignment);
+      __ bind(LOOP2);
+      __ ldp(S_0, S_1, __ post(input_start, 2 * wordSize));
+      __ ldp(T_0, T_1, __ post(input_start, 2 * wordSize));
+
+      // S = U + M0 (including 2^128 pad bit).
+      __ adds(S_0, U_0, S_0);
+      __ adcs(S_1, U_1, S_1);
+      __ adc(S_2, U_2, zr);
+      __ add(S_2, S_2, 1);
+
+      // P_4:P_3:U_2:U_1:U_0 = S * Q (full carry propagation; Q_2 <= 3, S_2 <= 7).
+      wide_mul(U_0, t0, S_0, Q_0);
+      wide_mul(U_2, P_3, S_1, Q_1);
+      wide_mul(t2, t1, S_0, Q_1);
+      __ adds(U_1, t0, t2);
+      __ adcs(U_2, U_2, t1);
+      __ adc(P_3, P_3, zr);
+      wide_mul(t2, t1, S_1, Q_0);
+      __ adds(U_1, U_1, t2);
+      __ adcs(U_2, U_2, t1);
+      __ adc(P_3, P_3, zr);
+
+      __ mul(P_4, S_2, Q_2);
+      wide_mul(t2, t1, S_2, Q_0);
+      __ adds(U_2, U_2, t2);
+      __ adcs(P_3, P_3, t1);
+      __ adc(P_4, P_4, zr);
+      wide_mul(t2, t1, Q_2, S_0);
+      __ adds(U_2, U_2, t2);
+      __ adcs(P_3, P_3, t1);
+      __ adc(P_4, P_4, zr);
+      wide_mul(t2, t1, S_2, Q_1);
+      __ adds(P_3, P_3, t2);
+      __ adc(P_4, P_4, t1);
+      wide_mul(t2, t1, Q_2, S_1);
+      __ adds(P_3, P_3, t2);
+      __ adc(P_4, P_4, t1);
+
+      // Reduce P_4:P_3:U_2:U_1:U_0 mod (2^130 - 5) into U_2:U_1:U_0.
+      __ andr(t0, U_2, (uint64_t)-4);
+      __ lsr(t1, U_2, 2);
+      __ orr(t1, t1, P_3, Assembler::LSL, 62);
+      __ lsr(t2, P_3, 2);
+      __ orr(t2, t2, P_4, Assembler::LSL, 62);
+      __ lsr(S_0, P_4, 2);
+      __ andr(U_2, U_2, (u1)3);
+      __ adds(U_0, U_0, t0);
+      __ adcs(U_1, U_1, P_3);
+      __ adc(U_2, U_2, P_4);
+      __ adds(U_0, U_0, t1);
+      __ adcs(U_1, U_1, t2);
+      __ adc(U_2, U_2, S_0);
+
+      // Compute B = M1 * R mod (2^130 - 5) (M1 pad bit = 1; R clamped with zero top 4 bits).
+      wide_mul(S_0, P_3, T_0, R_0);
+      wide_madd(S_0, P_3, T_1, RR_1);
+      __ adds(S_0, S_0, RR_0);
+      __ adc(P_3, P_3, zr);
+      wide_mul(S_1, P_4, T_0, R_1);
+      wide_madd(S_1, P_4, T_1, R_0);
+      __ adds(S_1, S_1, RR_1);
+      __ adc(P_4, P_4, zr);
+      __ andr(S_2, R_0, 3);
+      __ adds(S_1, P_3, S_1);
+      __ adc(S_2, P_4, S_2);
+
+      // Combine U += B and partially reduce mod (2^130 - 5).
+      __ adds(U_0, U_0, S_0);
+      __ adcs(U_1, U_1, S_1);
+      __ adc(U_2, U_2, S_2);
+
+      __ lsr(rscratch1, U_2, 2);
+      __ andr(U_2, U_2, (u8)3);
+      __ adds(U_0, U_0, rscratch1);
+      __ adcs(U_1, U_1, zr);
+      __ adc(U_2, U_2, zr);
+      __ adds(U_0, U_0, rscratch1, Assembler::LSL, 2);
+      __ adcs(U_1, U_1, zr);
+      __ adc(U_2, U_2, zr);
+
+      __ sub(length, length, checked_cast<u1>(2 * BLOCK_LENGTH));
+      __ cmp(length, checked_cast<u1>(2 * BLOCK_LENGTH));
+      __ br(Assembler::GE, LOOP2);
+
+      // Release 2-way loop registers before falling through to the 1-block tail.
+      regs = (regs.remaining() + Q_0 + Q_1 + Q_2 + S_0 + S_1 + S_2
+              + T_0 + T_1 + P_3 + P_4 + t0 + t1 + t2 + t3).begin();
+    }
+
+    __ cmp(length, checked_cast<u1>(BLOCK_LENGTH));
+    __ br(Assembler::LT, FINAL_REDUCE);
+    {
       __ bind(LOOP);
 
       // S_n is to be the sum of U_n and the next block of data
@@ -12870,6 +13008,8 @@ class StubGenerator: public StubCodeGenerator {
       __ cmp(length, checked_cast<u1>(BLOCK_LENGTH));
       __ br(~ Assembler::LT, LOOP);
     }
+
+    __ bind(FINAL_REDUCE);
 
     // Further reduce modulo 2^130 - 5
     __ lsr(rscratch1, U_2, 2);
