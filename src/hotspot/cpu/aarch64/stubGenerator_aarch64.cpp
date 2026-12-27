@@ -12185,10 +12185,10 @@ class StubGenerator: public StubCodeGenerator {
 
     // we need unsigned saturating subtract, to make sure all input values
     // in range [0, 63] will have 0U value in the higher half lookup
-    __ uqsubv(decH0, __ T16B, in0, v27);
-    __ uqsubv(decH1, __ T16B, in1, v27);
-    __ uqsubv(decH2, __ T16B, in2, v27);
-    __ uqsubv(decH3, __ T16B, in3, v27);
+    __ uqsubv(decH0, arrangement, in0, v27);
+    __ uqsubv(decH1, arrangement, in1, v27);
+    __ uqsubv(decH2, arrangement, in2, v27);
+    __ uqsubv(decH3, arrangement, in3, v27);
 
     // lower half lookup
     __ tbl(decL0, arrangement, codecL, 4, in0);
@@ -12303,14 +12303,14 @@ class StubGenerator: public StubCodeGenerator {
     Register dst    = c_rarg3;  // dest array
     Register doff   = c_rarg4;  // position for writing to dest array
     Register isURL  = c_rarg5;  // Base64 or URL character set
-    Register isMIME = c_rarg6;  // Decoding MIME block - unused in this implementation
+    Register isMIME = c_rarg6;  // Decoding MIME block (max 76-byte lines)
 
     Register length = send;    // reuse send as length of source data to process
 
     Register simd_codec   = c_rarg6;
     Register nosimd_codec = c_rarg7;
 
-    Label ProcessData, Process64B, Process32B, Process4B, SIMDEnter, SIMDExit, Exit;
+    Label ProcessData, SIMDLoadCodec, Process64B, Process32B, Process4B, SIMDEnter, SIMDExit, Exit;
 
     __ enter();
 
@@ -12327,6 +12327,12 @@ class StubGenerator: public StubCodeGenerator {
     __ lea(nosimd_codec, ExternalAddress((address) _decodeBlock_fromBase64URLForNoSIMD));
 
     __ BIND(ProcessData);
+    // For non-MIME input, skip the 80-byte scalar prefix and enter SIMD directly
+    // once at least one 32-byte SIMD round is available.
+    __ cmp(length, (u1)32);
+    __ ccmpw(isMIME, zr, 0b0000, Assembler::GE);
+    __ br(Assembler::EQ, SIMDLoadCodec);
+
     __ mov(rscratch1, length);
     __ cmp(length, (u1)144); // 144 = 80 + 64
     __ br(Assembler::LT, Process4B);
@@ -12369,6 +12375,7 @@ class StubGenerator: public StubCodeGenerator {
     __ cbzw(rscratch1, Exit);
     __ sub(length, length, 80);
 
+    __ BIND(SIMDLoadCodec);
     __ lea(simd_codec, ExternalAddress((address) _decodeBlock_fromBase64ForSIMD));
     __ cbz(isURL, SIMDEnter);
     __ lea(simd_codec, ExternalAddress((address) _decodeBlock_fromBase64URLForSIMD));
