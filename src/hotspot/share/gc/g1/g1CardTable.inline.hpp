@@ -28,6 +28,7 @@
 #include "gc/g1/g1CardTable.hpp"
 
 #include "gc/g1/g1HeapRegion.hpp"
+#include "utilities/align.hpp"
 #include "utilities/population_count.hpp"
 
 inline uint G1CardTable::region_idx_for(CardValue* p) {
@@ -76,8 +77,34 @@ inline size_t G1CardTable::mark_clean_range_as_from_remset(size_t start_card_ind
 }
 
 inline size_t G1CardTable::change_dirty_cards_to(CardValue* start_card, CardValue* end_card, CardValue which) {
+  static_assert(g1_dirty_card == 0, "SWAR zero-byte test assumes g1_dirty_card == 0");
   size_t result = 0;
-  for (CardValue* i_card = start_card; i_card < end_card; ++i_card) {
+  CardValue* i_card = start_card;
+
+  while (i_card < end_card && !is_aligned(i_card, sizeof(size_t))) {
+    CardValue value = *i_card;
+    assert((value & g1_card_already_scanned) == 0,
+           "Must have been dirty %d start " PTR_FORMAT " " PTR_FORMAT, value, p2i(start_card), p2i(end_card));
+    if (value == g1_dirty_card) {
+      result++;
+    }
+    *i_card = which;
+    ++i_card;
+  }
+
+  const size_t lo7 = WordAlreadyScanned * 0x7f;
+  const size_t word_which = WordAlreadyScanned * static_cast<uint8_t>(which);
+  for (; (end_card - i_card) >= static_cast<ptrdiff_t>(sizeof(size_t)); i_card += sizeof(size_t)) {
+    size_t* word_ptr = reinterpret_cast<size_t*>(i_card);
+    size_t word = *word_ptr;
+    assert((word & WordAlreadyScanned) == 0,
+           "Must have been dirty " SIZE_FORMAT_X_0 " start " PTR_FORMAT " " PTR_FORMAT, word, p2i(start_card), p2i(end_card));
+    size_t zero_bytes = ~(((word & lo7) + lo7) | word | lo7);
+    result += population_count(zero_bytes);
+    *word_ptr = word_which;
+  }
+
+  for (; i_card < end_card; ++i_card) {
     CardValue value = *i_card;
     assert((value & g1_card_already_scanned) == 0,
            "Must have been dirty %d start " PTR_FORMAT " " PTR_FORMAT, value, p2i(start_card), p2i(end_card));
