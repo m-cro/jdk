@@ -409,8 +409,9 @@ public:
   void insert_before(const int idx, const GrowableArrayView<E>* array) {
     assert(0 <= idx && idx <= this->_len, "illegal index %d for length %d", idx, this->_len);
     int array_len = array->length();
+    if (array_len == 0) return;
     int new_len = this->_len + array_len;
-    if (new_len >= this->_capacity) grow(new_len);
+    if (new_len > this->_capacity) grow(new_len - 1);
 
     for (int j = this->_len - 1; j >= idx; j--) {
       this->_data[j + array_len] = this->_data[j];
@@ -420,19 +421,29 @@ public:
       this->_data[idx + j] = array->at(j);
     }
 
-    this->_len += array_len;
+    this->_len = new_len;
   }
 
   void appendAll(const GrowableArrayView<E>* l) {
-    for (int i = 0; i < l->length(); i++) {
-      this->at_put_grow(this->_len, l->at(i), E());
+    int other_len = l->length();
+    if (other_len == 0) return;
+    int new_len = this->_len + other_len;
+    if (new_len > this->_capacity) grow(new_len - 1);
+    for (int i = 0; i < other_len; i++) {
+      this->_data[this->_len + i] = l->at(i);
     }
+    this->_len = new_len;
   }
 
   void appendAll(const Array<E>* l) {
-    for (int i = 0; i < l->length(); i++) {
-      this->at_put_grow(this->_len, l->at(i), E());
+    int other_len = l->length();
+    if (other_len == 0) return;
+    int new_len = this->_len + other_len;
+    if (new_len > this->_capacity) grow(new_len - 1);
+    for (int i = 0; i < other_len; i++) {
+      this->_data[this->_len + i] = l->at(i);
     }
+    this->_len = new_len;
   }
 
   // Binary search and insertion utility.  Search array for element
