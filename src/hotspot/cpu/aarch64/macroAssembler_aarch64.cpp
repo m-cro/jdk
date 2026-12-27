@@ -6806,13 +6806,20 @@ void MacroAssembler::encode_iso_array(Register src, Register dst,
     FloatRegister vhix = vtmp0;
     uzp2(vhix, T16B, vtmp0, vtmp2);
     // ISO-check on hi-parts (all zero).
-    //                          ASCII-check on lo-parts (no sign).
+    // ASCII-check on lo-parts (no sign bit set).
     FloatRegister vlox = vtmp1; // Merge lower bytes.
-                                ASCII(orr(vlox, T16B, vlo0, vlo1));
-    umov(chk, vhix, D, 1);      ASCII(cm(LT, vlox, T16B, vlox));
-    fmovd(max, vhix);           ASCII(umaxv(vlox, T16B, vlox));
-    orr(chk, chk, max);         ASCII(umov(max, vlox, B, 0));
-                                ASCII(orr(chk, chk, max));
+    ASCII(orr(vlox, T16B, vlo0, vlo1));
+    umov(chk, vhix, D, 1);
+    fmovd(max, vhix);
+    orr(chk, chk, max);
+    if (ascii) {
+      fmovd(max, vlox);
+      andr(max, max, 0x8080808080808080ULL);
+      orr(chk, chk, max);
+      umov(max, vlox, D, 1);
+      andr(max, max, 0x8080808080808080ULL);
+      orr(chk, chk, max);
+    }
     cbnz(chk, FAIL_32);
     subw(cnt, cnt, 32);
     st1(vlo0, vlo1, T16B, Address(post(dst, 32)));
@@ -6834,11 +6841,13 @@ void MacroAssembler::encode_iso_array(Register src, Register dst,
     uzp1(vlo, T16B, vtmp3, vtmp3);
     uzp2(vhi, T16B, vtmp3, vtmp3);
     // ISO-check on hi-parts (all zero).
-    //                          ASCII-check on lo-parts (no sign).
-                                ASCII(cm(LT, vtmp2, T16B, vlo));
-    fmovd(chk, vhi);            ASCII(umaxv(vtmp2, T16B, vtmp2));
-                                ASCII(umov(max, vtmp2, B, 0));
-                                ASCII(orr(chk, chk, max));
+    // ASCII-check on lo-parts (no sign bit set).
+    fmovd(chk, vhi);
+    if (ascii) {
+      fmovd(max, vlo);
+      andr(max, max, 0x8080808080808080ULL);
+      orr(chk, chk, max);
+    }
     cbnz(chk, SKIP_8);
 
     strd(vlo, Address(post(dst, 8)));
