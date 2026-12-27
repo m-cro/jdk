@@ -104,6 +104,7 @@ class ContinuationEntry {
 
   static address thaw_call_pc_address() { return (address)&_thaw_call_pc; }
   static address cleanup_pc() { return _cleanup_pc; }
+  static nmethod* enter_special() { return _enter_special; }
 
   static address compiled_entry();
   static address interpreted_entry();

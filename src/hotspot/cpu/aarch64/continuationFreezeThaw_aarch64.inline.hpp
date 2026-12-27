@@ -255,7 +255,10 @@ inline void Thaw<ConfigT>::patch_caller_links(intptr_t* sp, intptr_t* bottom) {
 
 inline frame ThawBase::new_entry_frame() {
   intptr_t* sp = _cont.entrySP();
-  return frame(sp, sp, _cont.entryFP(), _cont.entryPC()); // TODO PERF: This finds code blob and computes deopt state
+  address pc = _cont.entryPC();
+  nmethod* cb = ContinuationEntry::enter_special();
+  assert(cb != nullptr && cb == CodeCache::find_blob_fast(pc), "enterSpecial mismatch");
+  return frame(sp, sp, _cont.entryFP(), pc, cb, nullptr, false, /*setup_deopt*/ false);
 }
 
 template<typename FKind> frame ThawBase::new_stack_frame(const frame& hf, frame& caller, bool bottom, int size_adjust) {
@@ -308,7 +311,7 @@ template<typename FKind> frame ThawBase::new_stack_frame(const frame& hf, frame&
         ? frame_sp + fsize - frame::sender_sp_offset // fp always points to the address below the pushed return pc. We need correct address.
         : *(intptr_t**)(hf.sp() - frame::sender_sp_offset); // we need to re-read fp because it may be an oop and we might have fixed the frame.
     }
-    return frame(frame_sp, frame_sp, fp, hf.pc(), hf.cb(), hf.oop_map(), false); // TODO PERF : this computes deopt state; is it necessary?
+    return frame(frame_sp, frame_sp, fp, hf.pc(), hf.cb(), hf.oop_map(), false, /*setup_deopt*/ FKind::stub);
   }
 }
 

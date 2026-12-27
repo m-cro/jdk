@@ -183,6 +183,30 @@ inline frame::frame(intptr_t* sp, intptr_t* unextended_sp, intptr_t* fp, address
 #endif
 }
 
+inline frame::frame(intptr_t* sp, intptr_t* unextended_sp, intptr_t* fp, address pc, CodeBlob* cb,
+                    const ImmutableOopMap* oop_map, bool on_heap, bool setup_deopt) {
+  _sp = sp;
+  _unextended_sp = unextended_sp;
+  _fp = fp;
+  _pc = pc;
+  _cb = cb;
+  _oop_map = oop_map;
+  _deopt_state = not_deoptimized;
+  _sp_is_trusted = false;
+  _on_heap = on_heap;
+  DEBUG_ONLY(_frame_index = -1;)
+
+  assert(_on_heap || _cb != nullptr, "these frames are always heap frames");
+  if (setup_deopt) {
+    if (cb != nullptr) {
+      setup(pc);
+    }
+  } else {
+    assert(_cb != SharedRuntime::deopt_blob(), "must not skip setup for deopt blob");
+    assert(get_deopt_original_pc() == nullptr, "must not skip setup for deoptimized frame");
+  }
+}
+
 inline frame::frame(intptr_t* sp, intptr_t* unextended_sp, intptr_t* fp, address pc) {
   intptr_t a = intptr_t(sp);
   intptr_t b = intptr_t(fp);
