@@ -366,13 +366,14 @@ void VM_Version::initialize() {
   // entries.
   install_atomic_entry_points();
 
-  if (_cpu == CPU_ARM &&
-      model_is_in({ CPU_MODEL_ARM_NEOVERSE_V1, CPU_MODEL_ARM_NEOVERSE_V2,
-                    CPU_MODEL_ARM_NEOVERSE_V3, CPU_MODEL_ARM_NEOVERSE_V3AE })) {
+  if ((_cpu == CPU_ARM &&
+       model_is_in({ CPU_MODEL_ARM_NEOVERSE_V1, CPU_MODEL_ARM_NEOVERSE_V2,
+                     CPU_MODEL_ARM_NEOVERSE_V3, CPU_MODEL_ARM_NEOVERSE_V3AE })) ||
+      (_cpu == CPU_APPLE && supports_pmull() && supports_sha3() && supports_crc32())) {
     if (FLAG_IS_DEFAULT(UseCryptoPmullForCRC32)) {
       FLAG_SET_DEFAULT(UseCryptoPmullForCRC32, true);
     }
-    if (FLAG_IS_DEFAULT(CodeEntryAlignment)) {
+    if (_cpu == CPU_ARM && FLAG_IS_DEFAULT(CodeEntryAlignment)) {
       FLAG_SET_DEFAULT(CodeEntryAlignment, 32);
     }
   }

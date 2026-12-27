@@ -4579,7 +4579,7 @@ void MacroAssembler::kernel_crc32_using_crypto_pmull(Register crc, Register buf,
     Label CRC_by4_loop, CRC_by1_loop, CRC_less128, CRC_by128_pre, CRC_by32_loop, CRC_less32, L_exit;
     assert_different_registers(crc, buf, len, tmp0, tmp1, tmp2);
 
-    subs(tmp0, len, 384);
+    subs(tmp0, len, 256);
     mvnw(crc, crc);
     br(Assembler::GE, CRC_by128_pre);
   BIND(CRC_less128);
@@ -4633,13 +4633,122 @@ void MacroAssembler::kernel_crc32_using_crypto_pmull(Register crc, Register buf,
     mvnw(crc, crc);
 }
 
+// 3-way parallel CRC-32 / CRC-32C using 3 independent 64-byte lanes (192 bytes/iter)
+// combined via FEAT_PMULL carry-less multiply by GF(2) shift constants:
+//   K_bytes satisfies crc32{,c}x(0, pmull(c, K_bytes)) == crc32{,c}_raw(c, zeros[bytes])
+//   computed as x^(8 * bytes - 33) mod reflected polynomial (IEEE 0xedb88320, Castagnoli 0x82f63b78).
+static void emit_crc32_3way_parallel(MacroAssembler* masm, Register crc, Register buf,
+                                     Register len, Register tmp0, Register tmp1,
+                                     Register tmp2, Register tmp3, bool is_crc32c,
+                                     Label& CRC_less192, Label& L_exit) {
+  Label CRC_3way_loop, CRC_3way_fold;
+  const Register crc0 = crc;
+  const Register crc1 = rscratch1;
+  const Register crc2 = rscratch2;
+  assert_different_registers(crc0, crc1, crc2, buf, len, tmp0, tmp1, tmp2, tmp3);
+
+  const uint64_t k64  = is_crc32c ? 0x9e4addf8ULL : 0x1d9513d7ULL;
+  const uint64_t k128 = is_crc32c ? 0x0d3b6092ULL : 0x910eeec1ULL;
+  const uint64_t k192 = is_crc32c ? 0xab7aff2aULL : 0xf5e48c85ULL;
+
+  void (Assembler::*crc32x_insn)(Register, Register, Register) =
+      is_crc32c ? &Assembler::crc32cx : &Assembler::crc32x;
+
+  masm->subs(tmp0, len, 192);
+  masm->br(Assembler::LT, CRC_less192);
+
+  // Initial 192-byte chunk (3 x 64-byte lanes)
+  masm->mov(crc1, 0);
+  masm->mov(crc2, 0);
+  for (int off = 0; off < 64; off += 16) {
+    masm->ldp(tmp0, tmp1, Address(buf, off));
+    (masm->*crc32x_insn)(crc0, crc0, tmp0);
+    masm->ldp(tmp2, tmp3, Address(buf, off + 64));
+    (masm->*crc32x_insn)(crc0, crc0, tmp1);
+    (masm->*crc32x_insn)(crc1, crc1, tmp2);
+    masm->ldp(tmp0, tmp1, Address(buf, off + 128));
+    (masm->*crc32x_insn)(crc1, crc1, tmp3);
+    (masm->*crc32x_insn)(crc2, crc2, tmp0);
+    (masm->*crc32x_insn)(crc2, crc2, tmp1);
+  }
+  masm->add(buf, buf, 192);
+  masm->sub(len, len, 192);
+
+  masm->subs(tmp0, len, 192);
+  masm->br(Assembler::LT, CRC_3way_fold);
+
+  masm->mov(tmp0, k192);
+  masm->mov(v4, Assembler::D, 0, tmp0);
+
+  masm->align(OptoLoopAlignment);
+  masm->bind(CRC_3way_loop);
+  // Shift previous lane CRCs in parallel while hashing the next 192 bytes from zero.
+  masm->mov(v0, Assembler::D, 0, crc0);
+  masm->mov(v1, Assembler::D, 0, crc1);
+  masm->mov(v2, Assembler::D, 0, crc2);
+  masm->pmull(v0, Assembler::T1Q, v0, v4, Assembler::T1D);
+  masm->pmull(v1, Assembler::T1Q, v1, v4, Assembler::T1D);
+  masm->pmull(v2, Assembler::T1Q, v2, v4, Assembler::T1D);
+  masm->mov(crc0, 0);
+  masm->mov(crc1, 0);
+  masm->mov(crc2, 0);
+  for (int off = 0; off < 64; off += 16) {
+    masm->ldp(tmp0, tmp1, Address(buf, off));
+    (masm->*crc32x_insn)(crc0, crc0, tmp0);
+    masm->ldp(tmp2, tmp3, Address(buf, off + 64));
+    (masm->*crc32x_insn)(crc0, crc0, tmp1);
+    (masm->*crc32x_insn)(crc1, crc1, tmp2);
+    masm->ldp(tmp0, tmp1, Address(buf, off + 128));
+    (masm->*crc32x_insn)(crc1, crc1, tmp3);
+    (masm->*crc32x_insn)(crc2, crc2, tmp0);
+    (masm->*crc32x_insn)(crc2, crc2, tmp1);
+  }
+  masm->add(buf, buf, 192);
+  masm->sub(len, len, 192);
+  masm->mov(tmp3, 0);
+  masm->mov(tmp0, v0, Assembler::D, 0);
+  (masm->*crc32x_insn)(tmp0, tmp3, tmp0);
+  masm->eorw(crc0, crc0, tmp0);
+  masm->mov(tmp1, v1, Assembler::D, 0);
+  (masm->*crc32x_insn)(tmp1, tmp3, tmp1);
+  masm->eorw(crc1, crc1, tmp1);
+  masm->mov(tmp2, v2, Assembler::D, 0);
+  (masm->*crc32x_insn)(tmp2, tmp3, tmp2);
+  masm->eorw(crc2, crc2, tmp2);
+  masm->subs(tmp0, len, 192);
+  masm->br(Assembler::GE, CRC_3way_loop);
+
+  masm->bind(CRC_3way_fold);
+  masm->mov(tmp0, k128);
+  masm->mov(v4, Assembler::D, 0, tmp0);
+  masm->mov(tmp1, k64);
+  masm->mov(v5, Assembler::D, 0, tmp1);
+  masm->mov(v0, Assembler::D, 0, crc0);
+  masm->mov(v1, Assembler::D, 0, crc1);
+  masm->pmull(v0, Assembler::T1Q, v0, v4, Assembler::T1D);
+  masm->pmull(v1, Assembler::T1Q, v1, v5, Assembler::T1D);
+  masm->eor(v0, Assembler::T16B, v0, v1);
+  masm->mov(tmp0, v0, Assembler::D, 0);
+  masm->mov(tmp1, 0);
+  (masm->*crc32x_insn)(tmp0, tmp1, tmp0);
+  masm->eorw(crc0, tmp0, crc2);
+  masm->cbz(len, L_exit);
+
+  masm->bind(CRC_less192);
+}
+
 void MacroAssembler::kernel_crc32_using_crc32(Register crc, Register buf,
         Register len, Register tmp0, Register tmp1, Register tmp2,
         Register tmp3) {
-    Label CRC_by64_loop, CRC_by4_loop, CRC_by1_loop, CRC_less64, CRC_by64_pre, CRC_by32_loop, CRC_less32, L_exit;
+    Label CRC_by64_loop, CRC_by4_loop, CRC_by1_loop, CRC_less64, CRC_by64_pre, CRC_by32_loop, CRC_less32, CRC_less192, L_exit;
     assert_different_registers(crc, buf, len, tmp0, tmp1, tmp2, tmp3);
 
     mvnw(crc, crc);
+
+    if (VM_Version::supports_pmull()) {
+      emit_crc32_3way_parallel(this, crc, buf, len, tmp0, tmp1, tmp2, tmp3,
+                               /*is_crc32c*/false, CRC_less192, L_exit);
+    }
 
     subs(len, len, 128);
     br(Assembler::GE, CRC_by64_pre);
@@ -4944,7 +5053,7 @@ void MacroAssembler::kernel_crc32c_using_crypto_pmull(Register crc, Register buf
     Label CRC_by4_loop, CRC_by1_loop, CRC_less128, CRC_by128_pre, CRC_by32_loop, CRC_less32, L_exit;
     assert_different_registers(crc, buf, len, tmp0, tmp1, tmp2);
 
-    subs(tmp0, len, 384);
+    subs(tmp0, len, 256);
     br(Assembler::GE, CRC_by128_pre);
   BIND(CRC_less128);
     subs(len, len, 32);
@@ -5000,8 +5109,13 @@ void MacroAssembler::kernel_crc32c_using_crypto_pmull(Register crc, Register buf
 void MacroAssembler::kernel_crc32c_using_crc32c(Register crc, Register buf,
         Register len, Register tmp0, Register tmp1, Register tmp2,
         Register tmp3) {
-    Label CRC_by64_loop, CRC_by4_loop, CRC_by1_loop, CRC_less64, CRC_by64_pre, CRC_by32_loop, CRC_less32, L_exit;
+    Label CRC_by64_loop, CRC_by4_loop, CRC_by1_loop, CRC_less64, CRC_by64_pre, CRC_by32_loop, CRC_less32, CRC_less192, L_exit;
     assert_different_registers(crc, buf, len, tmp0, tmp1, tmp2, tmp3);
+
+    if (VM_Version::supports_pmull()) {
+      emit_crc32_3way_parallel(this, crc, buf, len, tmp0, tmp1, tmp2, tmp3,
+                               /*is_crc32c*/true, CRC_less192, L_exit);
+    }
 
     subs(len, len, 128);
     br(Assembler::GE, CRC_by64_pre);
