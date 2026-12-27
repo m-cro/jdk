@@ -12902,6 +12902,191 @@ class StubGenerator: public StubCodeGenerator {
     return start;
   }
 
+  /**
+   *  Arguments:
+   *
+   *  Input:
+   *    c_rarg0   - obja   address
+   *    c_rarg1   - objb   address
+   *    c_rarg2   - length element count
+   *    c_rarg3   - scale  log2_array_index_scale (0..3)
+   *
+   *  Output:
+   *       c_rarg0 - int >= 0 mismatched element index, or -1 if equal
+   *                 (never reads past obja/objb + (length << scale)).
+   */
+  address generate_vectorizedMismatch() {
+    StubId stub_id = StubId::stubgen_vectorizedMismatch_id;
+    int entry_count = StubInfo::entry_count(stub_id);
+    assert(entry_count == 1, "sanity check");
+    address start = load_archive_data(stub_id);
+    if (start != nullptr) {
+      return start;
+    }
+    __ align(CodeEntryAlignment);
+    StubCodeMark mark(this, stub_id);
+    start = __ pc();
+
+    Register obja   = c_rarg0;
+    Register objb   = c_rarg1;
+    Register length = c_rarg2;
+    Register scale  = c_rarg3;
+    Register rem    = r4;
+    Register offset = r5;
+    Register tmp0   = rscratch1;
+    Register tmp1   = rscratch2;
+    Register tmp2   = r6;
+
+    Label L_loop64, L_mismatch64, L_diff_v0, L_diff_v1, L_diff_v2, L_diff_v3;
+    Label L_check16, L_loop16, L_mismatch16, L_find_byte;
+    Label L_tail8, L_tail4, L_tail2, L_tail1, L_tail_diff, L_equal;
+
+    __ mov(offset, zr);
+    __ movw(length, length);
+    __ andr(scale, scale, (u1)3);
+    __ lslv(rem, length, scale);
+    __ cbz(rem, L_equal);
+
+    __ cmp(rem, (u1)64);
+    __ br(Assembler::LO, L_check16);
+
+    __ align(OptoLoopAlignment);
+    __ bind(L_loop64);
+    __ ld1(v0, v1, v2, v3, __ T16B, Address(__ post(obja, 64)));
+    __ ld1(v4, v5, v6, v7, __ T16B, Address(__ post(objb, 64)));
+    __ eor(v0, __ T16B, v0, v4);
+    __ eor(v1, __ T16B, v1, v5);
+    __ eor(v2, __ T16B, v2, v6);
+    __ eor(v3, __ T16B, v3, v7);
+    __ orr(v4, __ T16B, v0, v1);
+    __ orr(v5, __ T16B, v2, v3);
+    __ orr(v4, __ T16B, v4, v5);
+    __ umov(tmp0, v4, __ D, 0);
+    __ umov(tmp1, v4, __ D, 1);
+    __ orr(tmp0, tmp0, tmp1);
+    __ cbnz(tmp0, L_mismatch64);
+    __ add(offset, offset, 64);
+    __ sub(rem, rem, 64);
+    __ cmp(rem, (u1)64);
+    __ br(Assembler::HS, L_loop64);
+
+    __ bind(L_check16);
+    __ cmp(rem, (u1)16);
+    __ br(Assembler::LO, L_tail8);
+
+    __ align(OptoLoopAlignment);
+    __ bind(L_loop16);
+    __ ld1(v0, __ T16B, Address(__ post(obja, 16)));
+    __ ld1(v4, __ T16B, Address(__ post(objb, 16)));
+    __ eor(v0, __ T16B, v0, v4);
+    __ umov(tmp0, v0, __ D, 0);
+    __ umov(tmp1, v0, __ D, 1);
+    __ orr(tmp2, tmp0, tmp1);
+    __ cbnz(tmp2, L_mismatch16);
+    __ add(offset, offset, 16);
+    __ sub(rem, rem, 16);
+    __ cmp(rem, (u1)16);
+    __ br(Assembler::HS, L_loop16);
+
+    // Exact bounds-safe tail handling for 0..15 remaining bytes.
+    __ bind(L_tail8);
+    __ cmp(rem, (u1)8);
+    __ br(Assembler::LO, L_tail4);
+    __ ldr(tmp0, Address(__ post(obja, 8)));
+    __ ldr(tmp1, Address(__ post(objb, 8)));
+    __ eor(tmp0, tmp0, tmp1);
+    __ cbnz(tmp0, L_tail_diff);
+    __ add(offset, offset, 8);
+    __ sub(rem, rem, 8);
+
+    __ bind(L_tail4);
+    __ cmp(rem, (u1)4);
+    __ br(Assembler::LO, L_tail2);
+    __ ldrw(tmp0, Address(__ post(obja, 4)));
+    __ ldrw(tmp1, Address(__ post(objb, 4)));
+    __ eor(tmp0, tmp0, tmp1);
+    __ cbnz(tmp0, L_tail_diff);
+    __ add(offset, offset, 4);
+    __ sub(rem, rem, 4);
+
+    __ bind(L_tail2);
+    __ cmp(rem, (u1)2);
+    __ br(Assembler::LO, L_tail1);
+    __ ldrh(tmp0, Address(__ post(obja, 2)));
+    __ ldrh(tmp1, Address(__ post(objb, 2)));
+    __ eor(tmp0, tmp0, tmp1);
+    __ cbnz(tmp0, L_tail_diff);
+    __ add(offset, offset, 2);
+    __ sub(rem, rem, 2);
+
+    __ bind(L_tail1);
+    __ cbz(rem, L_equal);
+    __ ldrb(tmp0, Address(obja));
+    __ ldrb(tmp1, Address(objb));
+    __ cmp(tmp0, tmp1);
+    __ br(Assembler::EQ, L_equal);
+    __ lsrv(c_rarg0, offset, scale);
+    __ ret(lr);
+
+    __ bind(L_tail_diff);
+    __ rbit(tmp0, tmp0);
+    __ clz(tmp0, tmp0);
+    __ add(offset, offset, tmp0, Assembler::LSR, 3);
+    __ lsrv(c_rarg0, offset, scale);
+    __ ret(lr);
+
+    __ bind(L_mismatch64);
+    __ umov(tmp0, v0, __ D, 0);
+    __ umov(tmp1, v0, __ D, 1);
+    __ orr(tmp2, tmp0, tmp1);
+    __ cbnz(tmp2, L_diff_v0);
+    __ add(offset, offset, 16);
+    __ umov(tmp0, v1, __ D, 0);
+    __ umov(tmp1, v1, __ D, 1);
+    __ orr(tmp2, tmp0, tmp1);
+    __ cbnz(tmp2, L_diff_v1);
+    __ add(offset, offset, 16);
+    __ umov(tmp0, v2, __ D, 0);
+    __ umov(tmp1, v2, __ D, 1);
+    __ orr(tmp2, tmp0, tmp1);
+    __ cbnz(tmp2, L_diff_v2);
+    __ add(offset, offset, 16);
+    __ bind(L_diff_v3);
+    __ umov(tmp0, v3, __ D, 0);
+    __ umov(tmp1, v3, __ D, 1);
+    __ b(L_find_byte);
+    __ bind(L_diff_v0);
+    __ bind(L_diff_v1);
+    __ bind(L_diff_v2);
+    __ bind(L_mismatch16);
+
+    __ bind(L_find_byte);
+    Label L_high_half;
+    __ cbz(tmp0, L_high_half);
+    __ rbit(tmp0, tmp0);
+    __ clz(tmp0, tmp0);
+    __ add(offset, offset, tmp0, Assembler::LSR, 3);
+    __ lsrv(c_rarg0, offset, scale);
+    __ ret(lr);
+
+    __ bind(L_high_half);
+    __ rbit(tmp1, tmp1);
+    __ clz(tmp1, tmp1);
+    __ add(offset, offset, 8);
+    __ add(offset, offset, tmp1, Assembler::LSR, 3);
+    __ lsrv(c_rarg0, offset, scale);
+    __ ret(lr);
+
+    __ bind(L_equal);
+    __ mov(c_rarg0, -1);
+    __ ret(lr);
+
+    // record the stub start and end
+    store_archive_data(stub_id, start, __ pc());
+
+    return start;
+  }
+
   // exception handler for upcall stubs
   address generate_upcall_stub_exception_handler() {
     StubId stub_id = StubId::stubgen_upcall_stub_exception_handler_id;
@@ -13874,6 +14059,10 @@ class StubGenerator: public StubCodeGenerator {
 
     if (vmIntrinsics::is_intrinsic_available(vmIntrinsics::_setMemory)) {
       StubRoutines::_unsafe_setmemory = generate_unsafe_setmemory();
+    }
+
+    if (UseVectorizedMismatchIntrinsic) {
+      StubRoutines::_vectorizedMismatch = generate_vectorizedMismatch();
     }
 
     StubRoutines::aarch64::set_completed(); // Inidicate that arraycopy and zero_blocks stubs are generated
