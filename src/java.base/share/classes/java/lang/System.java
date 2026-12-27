@@ -2162,6 +2162,14 @@ public final class System {
                 return StringCoding.countNonZeroAscii(s);
             }
 
+            public void appendDigitsPair(StringBuilder sb, int v) {
+                sb.appendDigitsPair(v);
+            }
+
+            public void appendDigitsQuad(StringBuilder sb, int v) {
+                sb.appendDigitsQuad(v);
+            }
+
             public String uncheckedNewStringWithLatin1Bytes(byte[] bytes) {
                 return String.newStringWithLatin1Bytes(bytes);
             }

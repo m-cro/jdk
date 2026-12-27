@@ -662,6 +662,40 @@ abstract sealed class AbstractStringBuilder implements Appendable, CharSequence
         return this;
     }
 
+    void appendDigitsPair(int v) {
+        byte coder = this.coder;
+        int count = this.count;
+        byte[] value = this.value;
+        int newCount = count + 2;
+        if (needsNewBuffer(value, coder, newCount, coder)) {
+            this.value = value = ensureCapacitySameCoder(value, coder, newCount);
+        }
+        if (isLatin1(coder)) {
+            DecimalDigits.uncheckedPutPairLatin1(value, count, v);
+        } else {
+            DecimalDigits.uncheckedPutPairUTF16(value, count, v);
+        }
+        this.count = newCount;
+    }
+
+    void appendDigitsQuad(int v) {
+        byte coder = this.coder;
+        int count = this.count;
+        byte[] value = this.value;
+        int newCount = count + 4;
+        if (needsNewBuffer(value, coder, newCount, coder)) {
+            this.value = value = ensureCapacitySameCoder(value, coder, newCount);
+        }
+        if (isLatin1(coder)) {
+            DecimalDigits.uncheckedPutPairLatin1(value, count, v / 100);
+            DecimalDigits.uncheckedPutPairLatin1(value, count + 2, v % 100);
+        } else {
+            DecimalDigits.uncheckedPutPairUTF16(value, count, v / 100);
+            DecimalDigits.uncheckedPutPairUTF16(value, count + 2, v % 100);
+        }
+        this.count = newCount;
+    }
+
     /**
      * Appends the specified {@code StringBuffer} to this sequence.
      *

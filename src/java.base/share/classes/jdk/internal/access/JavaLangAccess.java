@@ -350,6 +350,18 @@ public interface JavaLangAccess {
     int countNonZeroAscii(String s);
 
     /**
+     * Appends {@code v}, which must be between 0 and 99, as two decimal digits to
+     * the given {@code StringBuilder}.
+     */
+    void appendDigitsPair(StringBuilder sb, int v);
+
+    /**
+     * Appends {@code v}, which must be between 0 and 9999, as four decimal digits to
+     * the given {@code StringBuilder}.
+     */
+    void appendDigitsQuad(StringBuilder sb, int v);
+
+    /**
      * Constructs a new {@code String} with the supplied Latin1 bytes.
      * <p>
      * <b>WARNING: The caller of this method shall relinquish and transfer the

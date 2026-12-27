@@ -460,15 +460,7 @@ public final class DecimalDigits {
      * @param v the {@code int} value (should be between 0 and 99 inclusive).
      */
     public static void appendPair(StringBuilder buf, int v) {
-        // The & 0x7f operation keeps the index within the safe range [0, 127] for the DIGITS array,
-        // which allows the JIT compiler to eliminate array bounds checks for performance.
-        int packed = DIGITS[v & 0x7f];
-        // The temporary String and byte[] objects created here are typically eliminated
-        // by the JVM's escape analysis and scalar replacement optimizations during
-        // runtime compilation, avoiding actual heap allocations in optimized code.
-        buf.append(
-                JLA.uncheckedNewStringWithLatin1Bytes(
-                        new byte[] {(byte) packed, (byte) (packed >> 8)}));
+        JLA.appendDigitsPair(buf, v);
     }
 
     /**
@@ -486,16 +478,6 @@ public final class DecimalDigits {
      * @param v the {@code int} value (should be between 0 and 9999 inclusive).
      */
     public static void appendQuad(StringBuilder buf, int v) {
-        // The & 0x7f operation keeps the index within the safe range [0, 127] for the DIGITS array,
-        // which allows the JIT compiler to eliminate array bounds checks for performance.
-        int packedHigh = DIGITS[(v / 100) & 0x7f];
-        int packedLow  = DIGITS[(v % 100) & 0x7f];
-        // The temporary String and byte[] objects created here are typically eliminated
-        // by the JVM's escape analysis and scalar replacement optimizations during
-        // runtime compilation, avoiding actual heap allocations in optimized code.
-        buf.append(
-                JLA.uncheckedNewStringWithLatin1Bytes(
-                        new byte[] {(byte) packedHigh, (byte) (packedHigh >> 8),
-                                    (byte) packedLow,  (byte) (packedLow  >> 8)}));
+        JLA.appendDigitsQuad(buf, v);
     }
 }
