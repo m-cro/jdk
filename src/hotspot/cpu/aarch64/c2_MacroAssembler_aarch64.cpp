@@ -876,6 +876,45 @@ void C2_MacroAssembler::string_indexof(Register str2, Register str1,
 
       BIND(DO1);
         (this->*str1_load_1chr)(ch1, str1);
+        if (UseSVE == 0 && icnt1 == -1) {
+          Label NEON_LOOP, NEON_MATCH, NEON_MATCH_LO, DO1_SWAR;
+          cmp(cnt2, (u1)(16 / str2_chr_size));
+          br(LT, DO1_SWAR);
+
+          sub(result_tmp, cnt2, 16 / str2_chr_size);
+          sub(cnt2_neg, zr, result_tmp, LSL, str2_chr_shift);
+          lea(str2, Address(str2, result_tmp, Address::lsl(str2_chr_shift)));
+
+          SIMD_Arrangement arr = str2_isL ? T16B : T8H;
+          // Only v0-v1 are killed when icnt1 == -1 (see aarch64.ad).
+          dup(v0, arr, ch1);
+          BIND(NEON_LOOP);
+            ldr(v1, Q, Address(str2, cnt2_neg));
+            cm(EQ, v1, arr, v1, v0);
+            umov(tmp1, v1, D, 0);
+            umov(tmp2, v1, D, 1);
+            orr(ch2, tmp1, tmp2);
+            cbnz(ch2, NEON_MATCH);
+            adds(cnt2_neg, cnt2_neg, 16);
+            br(LT, NEON_LOOP);
+
+            cmp(cnt2_neg, (u1)16);
+            mov(cnt2_neg, 0);
+            br(LT, NEON_LOOP);
+            b(NOMATCH);
+
+          BIND(NEON_MATCH);
+            cbnz(tmp1, NEON_MATCH_LO);
+            add(cnt2_neg, cnt2_neg, 8);
+            mov(tmp1, tmp2);
+          BIND(NEON_MATCH_LO);
+            rbit(tmp1, tmp1);
+            clz(tmp1, tmp1);
+            add(cnt2_neg, cnt2_neg, tmp1, LSR, 3);
+            b(MATCH);
+
+          BIND(DO1_SWAR);
+        }
         cmp(cnt2, (u1)8);
         br(LT, DO1_SHORT);
 

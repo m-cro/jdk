@@ -16027,7 +16027,10 @@ instruct string_indexof_conUU(iRegP_R1 str1, iRegI_R4 cnt1, iRegP_R3 str2,
                               immI_le_4 int_cnt2, iRegI_R0 result, iRegINoSp tmp1,
                               iRegINoSp tmp2, iRegINoSp tmp3, iRegINoSp tmp4, rFlagsReg cr)
 %{
-  predicate(((StrIndexOfNode*)n)->encoding() == StrIntrinsicNode::UU);
+  predicate(((StrIndexOfNode*)n)->encoding() == StrIntrinsicNode::UU &&
+            (UseSVE == 0 || n->in(2)->Opcode() != Op_Binary ||
+             n->in(2)->in(2)->Opcode() != Op_ConI ||
+             n->in(2)->in(2)->get_int() != 1));
   match(Set result (StrIndexOf (Binary str1 cnt1) (Binary str2 int_cnt2)));
   effect(USE_KILL str1, USE_KILL str2, USE_KILL cnt1,
          TEMP tmp1, TEMP tmp2, TEMP tmp3, TEMP tmp4, KILL cr);
@@ -16045,11 +16048,33 @@ instruct string_indexof_conUU(iRegP_R1 str1, iRegI_R4 cnt1, iRegP_R3 str2,
   ins_pipe(pipe_class_memory);
 %}
 
+instruct string_indexof_con1UU_sve(iRegP_R1 str1, iRegI_R4 cnt1, iRegP_R3 str2,
+                                   immI_1 int_cnt2, iRegI_R0 result,
+                                   vecA ztmp1, vecA ztmp2,
+                                   pRegGov pgtmp, pReg ptmp, rFlagsReg cr)
+%{
+  predicate((UseSVE > 0) && (((StrIndexOfNode*)n)->encoding() == StrIntrinsicNode::UU));
+  match(Set result (StrIndexOf (Binary str1 cnt1) (Binary str2 int_cnt2)));
+  effect(USE_KILL str2, TEMP ztmp1, TEMP ztmp2, TEMP pgtmp, TEMP ptmp, KILL cr);
+  format %{ "String IndexOf $str1,$cnt1,$str2,$int_cnt2 -> $result (UU) # use sve" %}
+  ins_encode %{
+    __ ldrh($str2$$Register, Address($str2$$Register));
+    __ string_indexof_char_sve($str1$$Register, $cnt1$$Register, $str2$$Register,
+                               $result$$Register, $ztmp1$$FloatRegister,
+                               $ztmp2$$FloatRegister, $pgtmp$$PRegister,
+                               $ptmp$$PRegister, false /* isL */);
+  %}
+  ins_pipe(pipe_class_memory);
+%}
+
 instruct string_indexof_conLL(iRegP_R1 str1, iRegI_R4 cnt1, iRegP_R3 str2,
                               immI_le_4 int_cnt2, iRegI_R0 result, iRegINoSp tmp1,
                               iRegINoSp tmp2, iRegINoSp tmp3, iRegINoSp tmp4, rFlagsReg cr)
 %{
-  predicate(((StrIndexOfNode*)n)->encoding() == StrIntrinsicNode::LL);
+  predicate(((StrIndexOfNode*)n)->encoding() == StrIntrinsicNode::LL &&
+            (UseSVE == 0 || n->in(2)->Opcode() != Op_Binary ||
+             n->in(2)->in(2)->Opcode() != Op_ConI ||
+             n->in(2)->in(2)->get_int() != 1));
   match(Set result (StrIndexOf (Binary str1 cnt1) (Binary str2 int_cnt2)));
   effect(USE_KILL str1, USE_KILL str2, USE_KILL cnt1,
          TEMP tmp1, TEMP tmp2, TEMP tmp3, TEMP tmp4, KILL cr);
@@ -16067,11 +16092,30 @@ instruct string_indexof_conLL(iRegP_R1 str1, iRegI_R4 cnt1, iRegP_R3 str2,
   ins_pipe(pipe_class_memory);
 %}
 
+instruct string_indexof_con1LL_sve(iRegP_R1 str1, iRegI_R4 cnt1, iRegP_R3 str2,
+                                   immI_1 int_cnt2, iRegI_R0 result,
+                                   vecA ztmp1, vecA ztmp2,
+                                   pRegGov pgtmp, pReg ptmp, rFlagsReg cr)
+%{
+  predicate((UseSVE > 0) && (((StrIndexOfNode*)n)->encoding() == StrIntrinsicNode::LL));
+  match(Set result (StrIndexOf (Binary str1 cnt1) (Binary str2 int_cnt2)));
+  effect(USE_KILL str2, TEMP ztmp1, TEMP ztmp2, TEMP pgtmp, TEMP ptmp, KILL cr);
+  format %{ "String IndexOf $str1,$cnt1,$str2,$int_cnt2 -> $result (LL) # use sve" %}
+  ins_encode %{
+    __ ldrb($str2$$Register, Address($str2$$Register));
+    __ string_indexof_char_sve($str1$$Register, $cnt1$$Register, $str2$$Register,
+                               $result$$Register, $ztmp1$$FloatRegister,
+                               $ztmp2$$FloatRegister, $pgtmp$$PRegister,
+                               $ptmp$$PRegister, true /* isL */);
+  %}
+  ins_pipe(pipe_class_memory);
+%}
+
 instruct string_indexof_conUL(iRegP_R1 str1, iRegI_R4 cnt1, iRegP_R3 str2,
                               immI_1 int_cnt2, iRegI_R0 result, iRegINoSp tmp1,
                               iRegINoSp tmp2, iRegINoSp tmp3, iRegINoSp tmp4, rFlagsReg cr)
 %{
-  predicate(((StrIndexOfNode*)n)->encoding() == StrIntrinsicNode::UL);
+  predicate((UseSVE == 0) && (((StrIndexOfNode*)n)->encoding() == StrIntrinsicNode::UL));
   match(Set result (StrIndexOf (Binary str1 cnt1) (Binary str2 int_cnt2)));
   effect(USE_KILL str1, USE_KILL str2, USE_KILL cnt1,
          TEMP tmp1, TEMP tmp2, TEMP tmp3, TEMP tmp4, KILL cr);
@@ -16085,6 +16129,25 @@ instruct string_indexof_conUL(iRegP_R1 str1, iRegI_R4 cnt1, iRegP_R3 str2,
                       $tmp1$$Register, $tmp2$$Register,
                       $tmp3$$Register, $tmp4$$Register, zr, zr,
                       icnt2, $result$$Register, StrIntrinsicNode::UL);
+  %}
+  ins_pipe(pipe_class_memory);
+%}
+
+instruct string_indexof_con1UL_sve(iRegP_R1 str1, iRegI_R4 cnt1, iRegP_R3 str2,
+                                   immI_1 int_cnt2, iRegI_R0 result,
+                                   vecA ztmp1, vecA ztmp2,
+                                   pRegGov pgtmp, pReg ptmp, rFlagsReg cr)
+%{
+  predicate((UseSVE > 0) && (((StrIndexOfNode*)n)->encoding() == StrIntrinsicNode::UL));
+  match(Set result (StrIndexOf (Binary str1 cnt1) (Binary str2 int_cnt2)));
+  effect(USE_KILL str2, TEMP ztmp1, TEMP ztmp2, TEMP pgtmp, TEMP ptmp, KILL cr);
+  format %{ "String IndexOf $str1,$cnt1,$str2,$int_cnt2 -> $result (UL) # use sve" %}
+  ins_encode %{
+    __ ldrb($str2$$Register, Address($str2$$Register));
+    __ string_indexof_char_sve($str1$$Register, $cnt1$$Register, $str2$$Register,
+                               $result$$Register, $ztmp1$$FloatRegister,
+                               $ztmp2$$FloatRegister, $pgtmp$$PRegister,
+                               $ptmp$$PRegister, false /* isL */);
   %}
   ins_pipe(pipe_class_memory);
 %}
