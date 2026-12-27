@@ -14936,17 +14936,15 @@ instruct cmpLTMask_reg_reg(iRegINoSp dst, iRegIorL2I p, iRegIorL2I q, rFlagsReg 
   match(Set dst (CmpLTMask p q));
   effect(KILL cr);
 
-  ins_cost(3 * INSN_COST);
+  ins_cost(2 * INSN_COST);
 
   format %{ "cmpw $p, $q\t# cmpLTMask\n\t"
-            "csetw $dst, lt\n\t"
-            "subw $dst, zr, $dst"
+            "csinvw $dst, zr, zr, ge"
   %}
 
   ins_encode %{
     __ cmpw(as_Register($p$$reg), as_Register($q$$reg));
-    __ csetw(as_Register($dst$$reg), Assembler::LT);
-    __ subw(as_Register($dst$$reg), zr, as_Register($dst$$reg));
+    __ csinvw(as_Register($dst$$reg), zr, zr, Assembler::GE);
   %}
 
   ins_pipe(ialu_reg_reg);
