@@ -37,6 +37,10 @@ StackMapTable::StackMapTable(StackMapReader* reader, TRAPS) {
     while (!reader->at_end()) {
       StackMapFrame* frame = reader->next(CHECK_VERIFY(reader->prev_frame()->verifier()));
       if (frame != nullptr) {
+        assert(_frame_array->is_empty() ||
+               _frame_array->top()->offset() < frame->offset(),
+               "StackMapTable offsets must be strictly ascending: %d >= %d",
+               _frame_array->top()->offset(), frame->offset());
         _frame_array->push(frame);
       }
     }
@@ -69,13 +73,20 @@ void StackMapReader::check_end(TRAPS) {
 
 // This method is only called by method in StackMapTable.
 int StackMapTable::get_index_from_offset(int32_t offset) const {
-  int i = 0;
-  for (; i < _frame_count; i++) {
-    if (_frame_array->at(i)->offset() == offset) {
-      return i;
+  int lo = 0;
+  int hi = _frame_count - 1;
+  while (lo <= hi) {
+    int mid = lo + ((hi - lo) >> 1);
+    int32_t mid_offset = _frame_array->at(mid)->offset();
+    if (mid_offset == offset) {
+      return mid;
+    } else if (mid_offset < offset) {
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
     }
   }
-  return i;  // frame with offset doesn't exist in the array
+  return _frame_count;  // frame with offset doesn't exist in the array
 }
 
 bool StackMapTable::match_stackmap(
