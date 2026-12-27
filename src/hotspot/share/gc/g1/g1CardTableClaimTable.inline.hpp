@@ -29,6 +29,9 @@
 
 #include "gc/g1/g1CollectedHeap.inline.hpp"
 #include "gc/g1/g1HeapRegion.inline.hpp"
+#include "utilities/count_leading_zeros.hpp"
+#include "utilities/count_trailing_zeros.hpp"
+#include "utilities/macros.hpp"
 
 bool G1CardTableClaimTable::has_unclaimed_cards(uint region) {
   assert(region < _max_num_regions, "Tried to access invalid region %u", region);
@@ -82,16 +85,14 @@ G1CardTable::CardValue* G1ChunkScanner::find_first_dirty_card(CardValue* i_card)
 
   for (/* empty */; i_card < _end_card; i_card += sizeof(Word)) {
     Word word_value = *reinterpret_cast<Word*>(i_card);
-    bool has_dirty_cards_in_word = (~word_value & ExpandedToScanMask) != 0;
+    Word dirty_mask = ~word_value & ExpandedToScanMask;
 
-    if (has_dirty_cards_in_word) {
-      for (uint i = 0; i < sizeof(Word); ++i) {
-        if (is_card_dirty(i_card)) {
-          return i_card;
-        }
-        i_card++;
-      }
-      ShouldNotReachHere();
+    if (dirty_mask != 0) {
+#ifdef VM_LITTLE_ENDIAN
+      return i_card + (count_trailing_zeros(dirty_mask) >> 3);
+#else
+      return i_card + (count_leading_zeros(dirty_mask) >> 3);
+#endif
     }
   }
 
@@ -108,16 +109,14 @@ G1CardTable::CardValue* G1ChunkScanner::find_first_non_dirty_card(CardValue* i_c
 
   for (/* empty */; i_card < _end_card; i_card += sizeof(Word)) {
     Word word_value = *reinterpret_cast<Word*>(i_card);
-    bool all_cards_dirty = (word_value & ExpandedToScanMask) == 0;
+    Word non_dirty_mask = word_value & ExpandedToScanMask;
 
-    if (!all_cards_dirty) {
-      for (uint i = 0; i < sizeof(Word); ++i) {
-        if (!is_card_dirty(i_card)) {
-          return i_card;
-        }
-        i_card++;
-      }
-      ShouldNotReachHere();
+    if (non_dirty_mask != 0) {
+#ifdef VM_LITTLE_ENDIAN
+      return i_card + (count_trailing_zeros(non_dirty_mask) >> 3);
+#else
+      return i_card + (count_leading_zeros(non_dirty_mask) >> 3);
+#endif
     }
   }
 
