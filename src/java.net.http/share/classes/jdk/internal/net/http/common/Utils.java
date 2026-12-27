@@ -615,7 +615,7 @@ public final class Utils {
     public static boolean isValidLowerCaseName(String token) {
         for (int i = 0; i < token.length(); i++) {
             char c = token.charAt(i);
-            if (c > 255 || !LOWER_CASE_CHARS[c]) {
+            if (c >= LOWER_CASE_CHARS.length || !LOWER_CASE_CHARS[c]) {
                 return false;
             }
         }
