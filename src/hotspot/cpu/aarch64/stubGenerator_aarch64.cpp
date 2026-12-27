@@ -9654,33 +9654,58 @@ class StubGenerator: public StubCodeGenerator {
     StubCodeMark mark(this, stub_id);
     start = __ pc();
 
-    Label L_simple_by1_loop, L_nmax, L_nmax_loop, L_by16, L_by16_loop, L_by1_loop, L_do_mod, L_combine, L_by1;
+    Label L_simple_by1_loop, L_nmax, L_nmax_64_check, L_chunk_64, L_chunk_64_loop,
+          L_by16_check, L_by16_loop, L_by1_loop, L_do_mod, L_combine, L_by1;
 
     // Aliases
-    Register adler  = c_rarg0;
-    Register s1     = c_rarg0;
-    Register s2     = c_rarg3;
-    Register buff   = c_rarg1;
-    Register len    = c_rarg2;
-    Register nmax  = r4;
-    Register base  = r5;
-    Register count = r6;
-    Register temp0 = rscratch1;
-    Register temp1 = rscratch2;
+    Register adler       = c_rarg0;
+    Register s1          = c_rarg0;
+    Register s2          = c_rarg3;
+    Register buff        = c_rarg1;
+    Register len         = c_rarg2;
+    Register nmax        = r4;
+    Register base        = r5;
+    Register count       = r6;
+    Register chunk_bytes = r7;
+    Register temp0       = rscratch1;
+    Register temp1       = rscratch2;
     FloatRegister vbytes = v0;
     FloatRegister vs1acc = v1;
     FloatRegister vs2acc = v2;
     FloatRegister vtable = v3;
 
-    // Max number of bytes we can process before having to take the mod
-    // 0x15B0 is 5552 in decimal, the largest n such that 255n(n+1)/2 + (n+1)(BASE-1) <= 2^32-1
+    // Deferred 64-byte NEON accumulators (keep vtable in v3 for the 16B tail)
+    FloatRegister vs1_sum = v0;
+    FloatRegister vs1     = v1;
+    FloatRegister vs2     = v2;
+    FloatRegister vw2     = v4;
+    FloatRegister vw1     = v5;
+    FloatRegister vw0     = v6;
+    FloatRegister vb0     = v16;
+    FloatRegister vb1     = v17;
+    FloatRegister vb2     = v18;
+    FloatRegister vb3     = v19;
+    FloatRegister vt0     = v20;
+    FloatRegister vt1     = v21;
+    FloatRegister vt2     = v22;
+    FloatRegister vt3     = v23;
+
+    // Max number of 64-byte blocks we can defer before reducing mod BASE.
+    // 86 * 64 = 5504 <= 5552 (NMAX):
+    //   max sum(vs1)     = 86 * 64 * 255              = 1,403,520
+    //   max sum(vs1_sum) = 86 * 85 / 2 * 64 * 255     = 59,649,600 (<< 6 = 3,817,574,400 < UINT32_MAX)
+    //   max sum(vs2)     = 86 * 255 * 64 * 65 / 2     = 45,614,400
+    //   max s2           = 65520 * 5505 + 3,817,574,400 + 45,614,400 = 4,223,876,400 < UINT32_MAX
+    // All s2 updates also execute in 64-bit registers.
     uint64_t BASE = 0xfff1;
-    uint64_t NMAX = 0x15B0;
+    uint64_t NMAX_BLOCKS = 86;
+    uint64_t NMAX_BYTES = NMAX_BLOCKS * 64;
 
     __ mov(base, BASE);
-    __ mov(nmax, NMAX);
+    __ mov(nmax, NMAX_BYTES);
+    __ movw(len, len);
 
-    // Load accumulation coefficients for the upper 16 bits
+    // Load accumulation coefficients {16, 15, ..., 1} for the upper 16 bits
     __ lea(temp0, ExternalAddress((address) StubRoutines::aarch64::_adler_table));
     __ ld1(vtable, __ T16B, Address(temp0));
 
@@ -9718,17 +9743,85 @@ class StubGenerator: public StubCodeGenerator {
     __ b(L_combine);
 
     __ bind(L_nmax);
-    __ subs(len, len, nmax);
-    __ sub(count, nmax, 16);
-    __ br(Assembler::LO, L_by16);
+    __ cmp(len, (u1)64);
+    __ br(Assembler::LO, L_by16_check);
 
-    __ bind(L_nmax_loop);
+    // Derive 64-byte weight vectors from vtable = {16..1}:
+    //   vw0 = {64..49}, vw1 = {48..33}, vw2 = {32..17}, vtable = {16..1}
+    __ movi(vt0, __ T16B, 16);
+    __ addv(vw2, __ T16B, vtable, vt0);
+    __ addv(vw1, __ T16B, vw2, vt0);
+    __ addv(vw0, __ T16B, vw1, vt0);
 
-    generate_updateBytesAdler32_accum(s1, s2, buff, temp0, temp1,
-                                      vbytes, vs1acc, vs2acc, vtable);
+    __ bind(L_nmax_64_check);
+    __ cmp(len, nmax);
+    __ br(Assembler::LO, L_chunk_64);
+    __ mov(count, NMAX_BLOCKS);
+    __ mov(chunk_bytes, nmax);
+    __ sub(len, len, chunk_bytes);
+    __ b(L_chunk_64_loop);
 
-    __ subs(count, count, 16);
-    __ br(Assembler::HS, L_nmax_loop);
+    __ bind(L_chunk_64);
+    __ lsr(count, len, 6);
+    __ cbz(count, L_by16_check);
+    __ lsl(chunk_bytes, count, 6);
+    __ sub(len, len, chunk_bytes);
+
+    __ bind(L_chunk_64_loop);
+    __ eor(vs1_sum, __ T16B, vs1_sum, vs1_sum);
+    __ eor(vs1, __ T16B, vs1, vs1);
+    __ eor(vs2, __ T16B, vs2, vs2);
+
+    Label L_inner_64;
+    __ align(OptoLoopAlignment);
+    __ bind(L_inner_64);
+    __ ld1(vb0, vb1, vb2, vb3, __ T16B, Address(__ post(buff, 64)));
+    // Accumulate previous blocks' byte sums (scaled by 64 at chunk exit).
+    __ addv(vs1_sum, __ T4S, vs1_sum, vs1);
+
+    // Split weighted sums into two T8H accumulators to avoid uint16_t overflow:
+    //   max(vb0 + vb1) = 255 * (64 + 56 + 48 + 40) = 53,040 <= 65,535
+    //   max(vb2 + vb3) = 255 * (32 + 24 + 16 +  8) = 20,400 <= 65,535
+    __ umullv(vt0, __ T8B, vw0, vb0);
+    __ umlalv(vt0, __ T16B, vw0, vb0);
+    __ umlalv(vt0, __ T8B, vw1, vb1);
+    __ umlalv(vt0, __ T16B, vw1, vb1);
+
+    __ umullv(vt1, __ T8B, vw2, vb2);
+    __ umlalv(vt1, __ T16B, vw2, vb2);
+    __ umlalv(vt1, __ T8B, vtable, vb3);
+    __ umlalv(vt1, __ T16B, vtable, vb3);
+
+    __ uaddlp(vt0, __ T8H, vt0);
+    __ uaddlp(vt1, __ T8H, vt1);
+    __ addv(vs2, __ T4S, vs2, vt0);
+    __ addv(vs2, __ T4S, vs2, vt1);
+
+    // Sum all 64 bytes into vs1 (max 8 * 255 = 2,040 per T8H lane).
+    __ uaddlp(vt2, __ T16B, vb0);
+    __ uaddlp(vt3, __ T16B, vb1);
+    __ addv(vt2, __ T8H, vt2, vt3);
+    __ uaddlp(vt3, __ T16B, vb2);
+    __ addv(vt2, __ T8H, vt2, vt3);
+    __ uaddlp(vt3, __ T16B, vb3);
+    __ addv(vt2, __ T8H, vt2, vt3);
+    __ uaddlp(vt2, __ T8H, vt2);
+    __ addv(vs1, __ T4S, vs1, vt2);
+
+    __ subs(count, count, 1);
+    __ br(Assembler::NE, L_inner_64);
+
+    // Reduce deferred NEON accumulators once per chunk (up to 5504 bytes).
+    __ addv(vs1, __ T4S, vs1);
+    __ addv(vs1_sum, __ T4S, vs1_sum);
+    __ addv(vs2, __ T4S, vs2);
+    __ madd(s2, s1, chunk_bytes, s2);
+    __ umov(temp0, vs1, __ S, 0);
+    __ umov(temp1, vs1_sum, __ S, 0);
+    __ add(s1, s1, temp0);
+    __ add(s2, s2, temp1, Assembler::LSL, 6);
+    __ umov(temp1, vs2, __ S, 0);
+    __ add(s2, s2, temp1);
 
     // s1 = s1 % BASE
     __ lsr(temp0, s1, 16);
@@ -9739,7 +9832,7 @@ class StubGenerator: public StubCodeGenerator {
     __ lsr(temp0, temp1, 16);
     __ lsl(s1, temp0, 4);
     __ sub(s1, s1, temp0);
-    __ add(s1, s1, temp1, ext:: uxth);
+    __ add(s1, s1, temp1, ext::uxth);
 
     __ subs(temp0, s1, base);
     __ csel(s1, temp0, s1, Assembler::HS);
@@ -9753,17 +9846,17 @@ class StubGenerator: public StubCodeGenerator {
     __ lsr(temp0, temp1, 16);
     __ lsl(s2, temp0, 4);
     __ sub(s2, s2, temp0);
-    __ add(s2, s2, temp1, ext:: uxth);
+    __ add(s2, s2, temp1, ext::uxth);
 
     __ subs(temp0, s2, base);
     __ csel(s2, temp0, s2, Assembler::HS);
 
-    __ subs(len, len, nmax);
-    __ sub(count, nmax, 16);
-    __ br(Assembler::HS, L_nmax_loop);
+    __ cbnz(len, L_nmax_64_check);
+    __ b(L_combine);
 
-    __ bind(L_by16);
-    __ adds(len, len, count);
+    __ bind(L_by16_check);
+    __ cbz(len, L_combine);
+    __ subs(len, len, 16);
     __ br(Assembler::LO, L_by1);
 
     __ bind(L_by16_loop);
