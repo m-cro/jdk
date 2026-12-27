@@ -60,8 +60,10 @@ public class DataOutputStream extends FilterOutputStream implements DataOutput {
      */
     protected int written;
 
+    private static final int MAX_WRITE_BUFFER_SIZE = 4096;
+
     /**
-     * bytearr is initialized on demand by writeUTF
+     * bytearr is initialized on demand by writeUTF, writeBytes, and writeChars
      */
     private byte[] bytearr = null;
 
@@ -273,6 +275,17 @@ public class DataOutputStream extends FilterOutputStream implements DataOutput {
         incCount(8);
     }
 
+    private byte[] getChunkBuffer(int minBytes) {
+        if (minBytes <= writeBuffer.length) {
+            return writeBuffer;
+        }
+        int target = Math.min(minBytes, MAX_WRITE_BUFFER_SIZE);
+        if (bytearr == null || bytearr.length < target) {
+            bytearr = new byte[target];
+        }
+        return bytearr;
+    }
+
     /**
      * Writes out the string to the underlying output stream as a
      * sequence of bytes. Each character in the string is written out, in
@@ -284,10 +297,19 @@ public class DataOutputStream extends FilterOutputStream implements DataOutput {
      * @throws     IOException  if an I/O error occurs.
      * @see        java.io.FilterOutputStream#out
      */
+    @SuppressWarnings("deprecation")
     public final void writeBytes(String s) throws IOException {
         int len = s.length();
-        for (int i = 0 ; i < len ; i++) {
-            out.write((byte)s.charAt(i));
+        if (len == 0) {
+            return;
+        }
+        byte[] buf = getChunkBuffer(len);
+        int off = 0;
+        while (off < len) {
+            int chunk = Math.min(len - off, buf.length);
+            s.getBytes(off, off + chunk, buf, 0);
+            out.write(buf, 0, chunk);
+            off += chunk;
         }
         incCount(len);
     }
@@ -306,10 +328,22 @@ public class DataOutputStream extends FilterOutputStream implements DataOutput {
      */
     public final void writeChars(String s) throws IOException {
         int len = s.length();
-        for (int i = 0 ; i < len ; i++) {
-            int v = s.charAt(i);
-            ByteArray.setUnsignedShort(writeBuffer, 0, v);
-            out.write(writeBuffer, 0, 2);
+        if (len == 0) {
+            return;
+        }
+        int minBytes = len > MAX_WRITE_BUFFER_SIZE / 2 ? MAX_WRITE_BUFFER_SIZE : len * 2;
+        byte[] buf = getChunkBuffer(minBytes);
+        int maxCharsPerChunk = buf.length >>> 1;
+        int off = 0;
+        while (off < len) {
+            int chunk = Math.min(len - off, maxCharsPerChunk);
+            int pos = 0;
+            for (int i = 0; i < chunk; i++) {
+                ByteArray.setUnsignedShort(buf, pos, s.charAt(off + i));
+                pos += 2;
+            }
+            out.write(buf, 0, pos);
+            off += chunk;
         }
         incCount(len * 2);
     }

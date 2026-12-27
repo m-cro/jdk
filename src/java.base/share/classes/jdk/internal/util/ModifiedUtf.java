@@ -26,6 +26,7 @@
 
 package jdk.internal.util;
 
+import jdk.internal.access.SharedSecrets;
 import jdk.internal.vm.annotation.ForceInline;
 
 /// Utilities for string encoding and decoding with the
@@ -101,7 +102,7 @@ public final class ModifiedUtf {
             return false;
         }
         // Check exact Modified UTF-8 length.
-        long utfLen = utfLen(str);
+        long utfLen = utfLen(str, SharedSecrets.getJavaLangAccess().countNonZeroAscii(str));
         return utfLen <= CONSTANT_POOL_UTF8_MAX_BYTES;
     }
 }
