@@ -42,6 +42,7 @@ public final class StreamEncoder extends Writer {
 
     private static final int INITIAL_BYTE_BUFFER_CAPACITY = 512;
     private static final int MAX_BYTE_BUFFER_CAPACITY = 8192;
+    private static final int MAX_CHAR_BUFFER_CAPACITY = 8192;
 
     private volatile boolean closed;
 
@@ -105,9 +106,20 @@ public final class StreamEncoder extends Writer {
     }
 
     public void write(int c) throws IOException {
-        char[] cbuf = new char[1];
-        cbuf[0] = (char) c;
-        write(cbuf, 0, 1);
+        synchronized (lock) {
+            ensureOpen();
+            char[] cbuf;
+            if (encoderFromCharset) {
+                cbuf = scratch;
+                if (cbuf == null) {
+                    scratch = cbuf = new char[1];
+                }
+            } else {
+                cbuf = new char[1];
+            }
+            cbuf[0] = (char) c;
+            implWrite(cbuf, 0, 1);
+        }
     }
 
     public void write(char[] cbuf, int off, int len) throws IOException {
@@ -124,12 +136,35 @@ public final class StreamEncoder extends Writer {
     }
 
     public void write(String str, int off, int len) throws IOException {
-        /* Check the len before creating a char buffer */
         if (len < 0)
             throw new IndexOutOfBoundsException();
-        char[] cbuf = new char[len];
-        str.getChars(off, off + len, cbuf, 0);
-        write(cbuf, 0, len);
+        if (off < 0 || off > str.length() - len)
+            throw new StringIndexOutOfBoundsException();
+        synchronized (lock) {
+            ensureOpen();
+            if (len == 0) {
+                return;
+            }
+            if (!encoderFromCharset) {
+                char[] cbuf = new char[len];
+                str.getChars(off, off + len, cbuf, 0);
+                implWrite(cbuf, 0, len);
+                return;
+            }
+            char[] cbuf = scratch;
+            int target = Math.min(len, MAX_CHAR_BUFFER_CAPACITY);
+            if (cbuf == null || cbuf.length < target) {
+                scratch = cbuf = new char[target];
+            }
+            int pos = off;
+            int end = off + len;
+            while (pos < end) {
+                int chunk = Math.min(end - pos, cbuf.length);
+                str.getChars(pos, pos + chunk, cbuf, 0);
+                implWrite(cbuf, 0, chunk);
+                pos += chunk;
+            }
+        }
     }
 
     public void write(CharBuffer cb) throws IOException {
@@ -172,6 +207,8 @@ public final class StreamEncoder extends Writer {
 
     private final Charset cs;
     private final CharsetEncoder encoder;
+    private final boolean encoderFromCharset;
+    private char[] scratch;
     private ByteBuffer bb;
     private final int maxBufferCapacity;
 
@@ -186,14 +223,21 @@ public final class StreamEncoder extends Writer {
         this(out, lock,
             cs.newEncoder()
                 .onMalformedInput(CodingErrorAction.REPLACE)
-                .onUnmappableCharacter(CodingErrorAction.REPLACE));
+                .onUnmappableCharacter(CodingErrorAction.REPLACE),
+            true);
     }
 
     private StreamEncoder(OutputStream out, Object lock, CharsetEncoder enc) {
+        this(out, lock, enc, false);
+    }
+
+    private StreamEncoder(OutputStream out, Object lock, CharsetEncoder enc,
+                          boolean encoderFromCharset) {
         super(lock);
         this.out = out;
         this.cs = enc.charset();
         this.encoder = enc;
+        this.encoderFromCharset = encoderFromCharset;
 
         this.bb = ByteBuffer.allocate(INITIAL_BYTE_BUFFER_CAPACITY);
         this.maxBufferCapacity = MAX_BYTE_BUFFER_CAPACITY;
@@ -204,6 +248,7 @@ public final class StreamEncoder extends Writer {
         this.out = out;
         this.cs = enc.charset();
         this.encoder = enc;
+        this.encoderFromCharset = false;
 
         this.bb = ByteBuffer.allocate(INITIAL_BYTE_BUFFER_CAPACITY);
         this.maxBufferCapacity = MAX_BYTE_BUFFER_CAPACITY;

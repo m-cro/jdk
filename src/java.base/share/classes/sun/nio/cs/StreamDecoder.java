@@ -132,8 +132,19 @@ public class StreamDecoder extends Reader {
             }
 
             // Convert more bytes
-            char[] cb = new char[2];
-            int n = read(cb, 0, 2);
+            char[] cb;
+            int n;
+            if (decoderFromCharset) {
+                ensureOpen();
+                cb = singleCharBuf;
+                if (cb == null) {
+                    singleCharBuf = cb = new char[2];
+                }
+                n = implRead(cb, 0, 2);
+            } else {
+                cb = new char[2];
+                n = read(cb, 0, 2);
+            }
             switch (n) {
             case -1:
                 return -1;
@@ -238,6 +249,7 @@ public class StreamDecoder extends Reader {
 
     // true if decoder was created from cs, false if decoder was provided externally
     private final boolean decoderFromCharset;
+    private char[] singleCharBuf;
 
     StreamDecoder(InputStream in, Object lock, Charset cs) {
         this(in, lock, cs,
