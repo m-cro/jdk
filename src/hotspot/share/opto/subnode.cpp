@@ -2203,7 +2203,56 @@ const Type* ReverseBytesNode::Value(PhaseGVN* phase) const {
   if (type->singleton()) {
     return reverse_bytes(Opcode(), type);
   }
-  return bottom_type();
+  switch (Opcode()) {
+    case Op_ReverseBytesI: {
+      const TypeInt* t1 = type->isa_int();
+      if (t1 == nullptr) {
+        return bottom_type();
+      }
+      const juint zeros = byteswap(t1->_bits._zeros);
+      const juint ones = byteswap(t1->_bits._ones);
+      return TypeInt::make(TypeIntPrototype<jint, juint>{{min_jint, max_jint}, {0, max_juint}, {zeros, ones}}, t1->_widen);
+    }
+    case Op_ReverseBytesL: {
+      const TypeLong* t1 = type->isa_long();
+      if (t1 == nullptr) {
+        return bottom_type();
+      }
+      const julong zeros = byteswap(t1->_bits._zeros);
+      const julong ones = byteswap(t1->_bits._ones);
+      return TypeLong::make(TypeIntPrototype<jlong, julong>{{min_jlong, max_jlong}, {0, max_julong}, {zeros, ones}}, t1->_widen);
+    }
+    case Op_ReverseBytesUS: {
+      const TypeInt* t1 = type->isa_int();
+      if (t1 == nullptr) {
+        return bottom_type();
+      }
+      // Upper 16 bits are always zeroed by unsigned short conversion.
+      const juint zeros = static_cast<juint>(byteswap(static_cast<uint16_t>(t1->_bits._zeros))) | 0xFFFF0000U;
+      const juint ones = static_cast<juint>(byteswap(static_cast<uint16_t>(t1->_bits._ones)));
+      return TypeInt::make(TypeIntPrototype<jint, juint>{{min_jint, max_jint}, {0, max_juint}, {zeros, ones}}, t1->_widen);
+    }
+    case Op_ReverseBytesS: {
+      const TypeInt* t1 = type->isa_int();
+      if (t1 == nullptr) {
+        return bottom_type();
+      }
+      // Input bit 7 becomes output bit 15, which sign-extends bits 16..31.
+      const uint16_t z16 = byteswap(static_cast<uint16_t>(t1->_bits._zeros));
+      const uint16_t o16 = byteswap(static_cast<uint16_t>(t1->_bits._ones));
+      juint zeros = static_cast<juint>(z16);
+      juint ones = static_cast<juint>(o16);
+      if ((o16 & 0x8000U) != 0) {
+        ones |= 0xFFFF0000U;
+      } else if ((z16 & 0x8000U) != 0) {
+        zeros |= 0xFFFF0000U;
+      }
+      return TypeInt::make(TypeIntPrototype<jint, juint>{{min_jshort, max_jshort}, {0, max_juint}, {zeros, ones}}, t1->_widen);
+    }
+    default:
+      ShouldNotReachHere();
+      return bottom_type();
+  }
 }
 
 const Type* ReverseINode::Value(PhaseGVN* phase) const {
@@ -2212,11 +2261,16 @@ const Type* ReverseINode::Value(PhaseGVN* phase) const {
     return Type::TOP;
   }
   const TypeInt* t1int = t1->isa_int();
-  if (t1int && t1int->is_con()) {
+  if (t1int == nullptr) {
+    return bottom_type();
+  }
+  if (t1int->is_con()) {
     jint res = reverse_bits(t1int->get_con());
     return TypeInt::make(res);
   }
-  return bottom_type();
+  const juint zeros = reverse_bits(t1int->_bits._zeros);
+  const juint ones = reverse_bits(t1int->_bits._ones);
+  return TypeInt::make(TypeIntPrototype<jint, juint>{{min_jint, max_jint}, {0, max_juint}, {zeros, ones}}, t1int->_widen);
 }
 
 const Type* ReverseLNode::Value(PhaseGVN* phase) const {
@@ -2225,11 +2279,16 @@ const Type* ReverseLNode::Value(PhaseGVN* phase) const {
     return Type::TOP;
   }
   const TypeLong* t1long = t1->isa_long();
-  if (t1long && t1long->is_con()) {
+  if (t1long == nullptr) {
+    return bottom_type();
+  }
+  if (t1long->is_con()) {
     jlong res = reverse_bits(t1long->get_con());
     return TypeLong::make(res);
   }
-  return bottom_type();
+  const julong zeros = reverse_bits(t1long->_bits._zeros);
+  const julong ones = reverse_bits(t1long->_bits._ones);
+  return TypeLong::make(TypeIntPrototype<jlong, julong>{{min_jlong, max_jlong}, {0, max_julong}, {zeros, ones}}, t1long->_widen);
 }
 
 static Node* simplify_involution(PhaseGVN* phase, Node* involution) {
