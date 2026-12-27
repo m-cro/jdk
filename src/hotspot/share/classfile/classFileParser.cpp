@@ -88,6 +88,7 @@
 #include "utilities/hashTable.hpp"
 #include "utilities/macros.hpp"
 #include "utilities/ostream.hpp"
+#include "utilities/resizableHashTable.hpp"
 #include "utilities/stringUtils.hpp"
 #include "utilities/utf8.hpp"
 
@@ -4100,31 +4101,25 @@ void OopMapBlocksBuilder::compact() {
    */
   qsort(_nonstatic_oop_maps, _nonstatic_oop_map_count, sizeof(OopMapBlock),
         (_sort_Fn)OopMapBlock::compare_offset);
-  if (_nonstatic_oop_map_count < 2) {
-    return;
-  }
 
-  // Make a temp copy, and iterate through and copy back into the original
-  ResourceMark rm;
-  OopMapBlock* oop_maps_copy =
-      NEW_RESOURCE_ARRAY(OopMapBlock, _nonstatic_oop_map_count);
-  OopMapBlock* oop_maps_copy_end = oop_maps_copy + _nonstatic_oop_map_count;
-  copy(oop_maps_copy);
-  OopMapBlock* nonstatic_oop_map = _nonstatic_oop_maps;
-  unsigned int new_count = 1;
-  oop_maps_copy++;
-  while(oop_maps_copy < oop_maps_copy_end) {
-    assert(nonstatic_oop_map->offset() < oop_maps_copy->offset(), "invariant");
-    if (nonstatic_oop_map->is_contiguous(oop_maps_copy->offset())) {
-      nonstatic_oop_map->increment_count(oop_maps_copy->count());
+  // Compact adjacent blocks in-place.
+  OopMapBlock* dst = _nonstatic_oop_maps;
+  OopMapBlock* src = _nonstatic_oop_maps + 1;
+  OopMapBlock* end = _nonstatic_oop_maps + _nonstatic_oop_map_count;
+  while (src < end) {
+    assert(dst->offset() < src->offset(), "invariant");
+    if (dst->is_contiguous(src->offset())) {
+      dst->increment_count(src->count());
     } else {
-      nonstatic_oop_map++;
-      new_count++;
-      nonstatic_oop_map->set_offset(oop_maps_copy->offset());
-      nonstatic_oop_map->set_count(oop_maps_copy->count());
+      dst++;
+      if (dst != src) {
+        dst->set_offset(src->offset());
+        dst->set_count(src->count());
+      }
     }
-    oop_maps_copy++;
+    src++;
   }
+  unsigned int new_count = static_cast<unsigned int>((dst - _nonstatic_oop_maps) + 1);
   assert(new_count <= _nonstatic_oop_map_count, "end up with more maps after compact() ?");
   _nonstatic_oop_map_count = new_count;
 }
@@ -4215,6 +4210,9 @@ bool ClassFileParser::supports_value_types() const {
 
 // utility methods for appending an array with check for duplicates
 
+using TransitiveInterfaceSet = ResizeableHashTable<InstanceKlass*, bool,
+                                                   AnyObj::RESOURCE_AREA, mtInternal>;
+
 static void append_interfaces(GrowableArray<InstanceKlass*>* result,
                               const Array<InstanceKlass*>* const ifs) {
   // iterate over new interfaces
@@ -4223,6 +4221,21 @@ static void append_interfaces(GrowableArray<InstanceKlass*>* result,
     assert(e->is_klass() && e->is_interface(), "just checking");
     // add new interface
     result->append_if_missing(e);
+  }
+}
+
+static void append_interfaces(GrowableArray<InstanceKlass*>* result,
+                              const Array<InstanceKlass*>* const ifs,
+                              TransitiveInterfaceSet* seen) {
+  // iterate over new interfaces
+  for (int i = 0; i < ifs->length(); i++) {
+    InstanceKlass* const e = ifs->at(i);
+    assert(e->is_klass() && e->is_interface(), "just checking");
+    bool created = false;
+    seen->put_if_absent(e, true, &created);
+    if (created) {
+      result->append(e);
+    }
   }
 }
 
@@ -4263,18 +4276,51 @@ static Array<InstanceKlass*>* compute_transitive_interfaces(const InstanceKlass*
     ResourceMark rm;
     GrowableArray<InstanceKlass*>* const result = new GrowableArray<InstanceKlass*>(max_transitive_size);
 
-    // Copy down from superclass
-    if (super != nullptr) {
-      append_interfaces(result, super->transitive_interfaces());
-    }
+    const int hash_threshold = 16;
+    if (max_transitive_size <= hash_threshold) {
+      // Copy down from superclass (already deduplicated).
+      if (super != nullptr) {
+        const Array<InstanceKlass*>* const super_ifs = super->transitive_interfaces();
+        for (int i = 0; i < super_ifs->length(); i++) {
+          InstanceKlass* const e = super_ifs->at(i);
+          assert(e->is_klass() && e->is_interface(), "just checking");
+          assert(!result->contains(e), "super transitive_interfaces must be unique");
+          result->append(e);
+        }
+      }
 
-    // Copy down from local interfaces' superinterfaces
-    for (int i = 0; i < local_size; i++) {
-      InstanceKlass* const l = local_ifs->at(i);
-      append_interfaces(result, l->transitive_interfaces());
+      // Copy down from local interfaces' superinterfaces
+      for (int i = 0; i < local_size; i++) {
+        InstanceKlass* const l = local_ifs->at(i);
+        append_interfaces(result, l->transitive_interfaces());
+      }
+      // Finally add local interfaces
+      append_interfaces(result, local_ifs);
+    } else {
+      const unsigned initial_size = MIN2<unsigned>(static_cast<unsigned>(max_transitive_size), 1024u);
+      TransitiveInterfaceSet seen(initial_size, 0x3fffffffu);
+
+      // Copy down from superclass (already deduplicated).
+      if (super != nullptr) {
+        const Array<InstanceKlass*>* const super_ifs = super->transitive_interfaces();
+        for (int i = 0; i < super_ifs->length(); i++) {
+          InstanceKlass* const e = super_ifs->at(i);
+          assert(e->is_klass() && e->is_interface(), "just checking");
+          bool created = false;
+          seen.put_if_absent(e, true, &created);
+          assert(created, "super transitive_interfaces must be unique");
+          result->append(e);
+        }
+      }
+
+      // Copy down from local interfaces' superinterfaces
+      for (int i = 0; i < local_size; i++) {
+        InstanceKlass* const l = local_ifs->at(i);
+        append_interfaces(result, l->transitive_interfaces(), &seen);
+      }
+      // Finally add local interfaces
+      append_interfaces(result, local_ifs, &seen);
     }
-    // Finally add local interfaces
-    append_interfaces(result, local_ifs);
 
     // length will be less than the max_transitive_size if duplicates were removed
     const int length = result->length();
