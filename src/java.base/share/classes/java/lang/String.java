@@ -40,7 +40,6 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.Formatter;
-import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
@@ -48,7 +47,6 @@ import java.util.Spliterator;
 import java.util.function.Function;
 import java.util.regex.Pattern;
 import java.util.regex.PatternSyntaxException;
-import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
 import java.util.stream.StreamSupport;
@@ -3843,7 +3841,9 @@ public final class String
             }
         }
         String[] result = new String[resultSize];
-        return list.subList(0, resultSize).toArray(result);
+        return resultSize == list.size()
+                ? list.toArray(result)
+                : list.subList(0, resultSize).toArray(result);
     }
 
     /**
@@ -4409,26 +4409,16 @@ public final class String
         if (isEmpty()) {
             return "";
         }
-        Stream<String> stream = lines();
-        if (n > 0) {
-            final String spaces = " ".repeat(n);
-            stream = stream.map(s -> spaces + s);
-        } else if (n == Integer.MIN_VALUE) {
-            stream = stream.map(s -> s.stripLeading());
-        } else if (n < 0) {
-            stream = stream.map(s -> s.substring(Math.min(-n, s.indexOfNonWhitespace())));
+        if (n == 0 && indexOf('\r') < 0 && charAt(length() - 1) == '\n') {
+            return this;
         }
-        return stream.collect(Collectors.joining("\n", "", "\n"));
+        return isLatin1() ? StringLatin1.indent(value, n)
+                          : StringUTF16.indent(value, n);
     }
 
     private int indexOfNonWhitespace() {
         return isLatin1() ? StringLatin1.indexOfNonWhitespace(value)
                           : StringUTF16.indexOfNonWhitespace(value);
-    }
-
-    private int lastIndexOfNonWhitespace() {
-        return isLatin1() ? StringLatin1.lastIndexOfNonWhitespace(value)
-                          : StringUTF16.lastIndexOfNonWhitespace(value);
     }
 
     /**
@@ -4520,40 +4510,11 @@ public final class String
      *
      */
     public String stripIndent() {
-        int length = length();
-        if (length == 0) {
+        if (isEmpty()) {
             return "";
         }
-        char lastChar = charAt(length - 1);
-        boolean optOut = lastChar == '\n' || lastChar == '\r';
-        List<String> lines = lines().toList();
-        final int outdent = optOut ? 0 : outdent(lines);
-        return lines.stream()
-            .map(line -> {
-                int firstNonWhitespace = line.indexOfNonWhitespace();
-                int lastNonWhitespace = line.lastIndexOfNonWhitespace();
-                int incidentalWhitespace = Math.min(outdent, firstNonWhitespace);
-                return firstNonWhitespace > lastNonWhitespace
-                    ? "" : line.substring(incidentalWhitespace, lastNonWhitespace);
-            })
-            .collect(Collectors.joining("\n", "", optOut ? "\n" : ""));
-    }
-
-    private static int outdent(List<String> lines) {
-        // Note: outdent is guaranteed to be zero or positive number.
-        // If there isn't a non-blank line then the last must be blank
-        int outdent = Integer.MAX_VALUE;
-        for (String line : lines) {
-            int leadingWhitespace = line.indexOfNonWhitespace();
-            if (leadingWhitespace != line.length()) {
-                outdent = Integer.min(outdent, leadingWhitespace);
-            }
-        }
-        String lastLine = lines.get(lines.size() - 1);
-        if (lastLine.isBlank()) {
-            outdent = Integer.min(outdent, lastLine.length());
-        }
-        return outdent;
+        return isLatin1() ? StringLatin1.stripIndent(value)
+                          : StringUTF16.stripIndent(value);
     }
 
     /**
@@ -4646,72 +4607,12 @@ public final class String
         if (isEmpty()) {
             return "";
         }
-        char[] chars = toCharArray();
-        int length = chars.length;
-        int from = 0;
-        int to = 0;
-        while (from < length) {
-            char ch = chars[from++];
-            if (ch == '\\') {
-                ch = from < length ? chars[from++] : '\0';
-                switch (ch) {
-                case 'b':
-                    ch = '\b';
-                    break;
-                case 'f':
-                    ch = '\f';
-                    break;
-                case 'n':
-                    ch = '\n';
-                    break;
-                case 'r':
-                    ch = '\r';
-                    break;
-                case 's':
-                    ch = ' ';
-                    break;
-                case 't':
-                    ch = '\t';
-                    break;
-                case '\'':
-                case '\"':
-                case '\\':
-                    // as is
-                    break;
-                case '0': case '1': case '2': case '3':
-                case '4': case '5': case '6': case '7':
-                    int limit = Integer.min(from + (ch <= '3' ? 2 : 1), length);
-                    int code = ch - '0';
-                    while (from < limit) {
-                        ch = chars[from];
-                        if (ch < '0' || '7' < ch) {
-                            break;
-                        }
-                        from++;
-                        code = (code << 3) | (ch - '0');
-                    }
-                    ch = (char)code;
-                    break;
-                case '\n':
-                    continue;
-                case '\r':
-                    if (from < length && chars[from] == '\n') {
-                        from++;
-                    }
-                    continue;
-                default: {
-                    String msg = String.format(
-                        "Invalid escape sequence: \\%c \\\\u%04X",
-                        ch, (int)ch);
-                    throw new IllegalArgumentException(msg);
-                }
-                }
-            }
-
-            chars[to++] = ch;
+        int first = indexOf('\\');
+        if (first < 0) {
+            return this;
         }
-
-        return new String(chars, 0, to);
+        return isLatin1() ? StringLatin1.translateEscapes(value, first)
+                          : StringUTF16.translateEscapes(value, first);
     }
 
     /**

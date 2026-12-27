@@ -503,7 +503,7 @@ final class StringLatin1 {
 
     // vmIntrinsics::_indexOfIL
     @IntrinsicCandidate
-    private static int indexOf0(byte[] value, int valueToIndex, byte[] str, int strToIndex, int valueFromIndex) {
+    static int indexOf0(byte[] value, int valueToIndex, byte[] str, int strToIndex, int valueFromIndex) {
         if (strToIndex == 0) {
             return 0;
         }
@@ -584,8 +584,8 @@ final class StringLatin1 {
             if (i < len) {
                 if (canEncode(newChar)) {
                     byte[] buf = StringConcatHelper.newArray(len);
-                    for (int j = 0; j < i; j++) {    // TBD arraycopy?
-                        buf[j] = value[j];
+                    if (i > 0) {
+                        System.arraycopy(value, 0, buf, 0, i);
                     }
                     while (i < len) {
                         byte c = value[i];
@@ -613,27 +613,35 @@ final class StringLatin1 {
                           int targLen, byte[] repl, int replLen)
     {
         assert targLen > 0;
-        int i, j, p = 0;
-        if (valLen == 0 || (i = indexOf(value, valLen, targ, targLen, 0)) < 0) {
+        int i;
+        if (valLen < targLen || (i = indexOf0(value, valLen, targ, targLen, 0)) < 0) {
             return null; // for string to return this;
         }
 
         // find and store indices of substrings to replace
-        int[] pos = new int[16];
-        pos[0] = i;
+        int first = i;
+        int[] pos = null;
+        int p = 0;
         i += targLen;
-        while ((j = indexOf(value, valLen, targ, targLen, i)) > 0) {
-            if (++p == pos.length) {
+        int max = valLen - targLen;
+        while (i <= max) {
+            int j = indexOf0(value, valLen, targ, targLen, i);
+            if (j < 0) {
+                break;
+            }
+            if (pos == null) {
+                pos = new int[16];
+            } else if (p == pos.length) {
                 pos = Arrays.copyOf(pos, ArraysSupport.newLength(p, 1, p >> 1));
             }
-            pos[p] = j;
+            pos[p++] = j;
             i = j + targLen;
         }
 
         int resultLen;
         try {
             resultLen = Math.addExact(valLen,
-                    Math.multiplyExact(++p, replLen - targLen));
+                    Math.multiplyExact(p + 1, replLen - targLen));
         } catch (ArithmeticException ignored) {
             throw new OutOfMemoryError("Required length exceeds implementation limit");
         }
@@ -643,18 +651,27 @@ final class StringLatin1 {
 
         byte[] result = StringConcatHelper.newArray(resultLen);
         int posFrom = 0, posTo = 0;
-        for (int q = 0; q < p; ++q) {
-            int nextPos = pos[q];
-            while (posFrom < nextPos) {
-                result[posTo++] = value[posFrom++];
+        int nextPos = first;
+        int q = 0;
+        while (true) {
+            int copyLen = nextPos - posFrom;
+            if (copyLen > 0) {
+                System.arraycopy(value, posFrom, result, posTo, copyLen);
+                posTo += copyLen;
             }
-            posFrom += targLen;
-            for (int k = 0; k < replLen; ++k) {
-                result[posTo++] = repl[k];
+            posFrom = nextPos + targLen;
+            if (replLen > 0) {
+                System.arraycopy(repl, 0, result, posTo, replLen);
+                posTo += replLen;
             }
+            if (q == p) {
+                break;
+            }
+            nextPos = pos[q++];
         }
-        while (posFrom < valLen) {
-            result[posTo++] = value[posFrom++];
+        int tailLen = valLen - posFrom;
+        if (tailLen > 0) {
+            System.arraycopy(value, posFrom, result, posTo, tailLen);
         }
         return new String(result, LATIN1);
     }
@@ -857,28 +874,219 @@ final class StringLatin1 {
     }
 
     static int indexOfNonWhitespace(byte[] value) {
-        int length = value.length;
-        int left = 0;
-        while (left < length) {
-            char ch = getChar(value, left);
-            if (ch != ' ' && ch != '\t' && !CharacterDataLatin1.instance.isWhitespace(ch)) {
+        return indexOfNonWhitespace(value, 0, value.length);
+    }
+
+    private static int indexOfNonWhitespace(byte[] value, int start, int end) {
+        while (start < end) {
+            int ch = value[start] & 0xff;
+            if (ch > ' ' || ((1L << ch) & 0x1_F000_3E00L) == 0) {
                 break;
             }
-            left++;
+            start++;
         }
-        return left;
+        return start;
     }
 
     static int lastIndexOfNonWhitespace(byte[] value) {
-        int right = value.length;
-        while (0 < right) {
-            char ch = getChar(value, right - 1);
-            if (ch != ' ' && ch != '\t' && !CharacterDataLatin1.instance.isWhitespace(ch)) {
+        return lastIndexOfNonWhitespace(value, 0, value.length);
+    }
+
+    private static int lastIndexOfNonWhitespace(byte[] value, int start, int end) {
+        while (start < end) {
+            int ch = value[end - 1] & 0xff;
+            if (ch > ' ' || ((1L << ch) & 0x1_F000_3E00L) == 0) {
                 break;
             }
-            right--;
+            end--;
         }
-        return right;
+        return end;
+    }
+
+    private static int indexOfLineSeparator(byte[] value, int start, int len) {
+        for (int current = start; current < len; current++) {
+            byte ch = value[current];
+            if (ch == '\n' || ch == '\r') {
+                return current;
+            }
+        }
+        return len;
+    }
+
+    private static int skipLineSeparator(byte[] value, int end, int len) {
+        if (end < len) {
+            if (value[end] == '\r') {
+                int next = end + 1;
+                if (next < len && value[next] == '\n') {
+                    return next + 1;
+                }
+            }
+            return end + 1;
+        }
+        return len;
+    }
+
+    static String indent(byte[] value, int n) {
+        int len = value.length;
+        if (n > 0) {
+            int lineCount = 0;
+            int totalChars = 0;
+            int start = 0;
+            while (start < len) {
+                int end = indexOfLineSeparator(value, start, len);
+                totalChars += end - start;
+                lineCount++;
+                start = skipLineSeparator(value, end, len);
+            }
+            int outLen;
+            try {
+                outLen = Math.addExact(
+                        Math.addExact(totalChars, lineCount),
+                        Math.multiplyExact(lineCount, n));
+            } catch (ArithmeticException ignored) {
+                throw new OutOfMemoryError("Required length exceeds implementation limit");
+            }
+            byte[] out = new byte[outLen];
+            int to = 0;
+            start = 0;
+            while (start < len) {
+                int end = indexOfLineSeparator(value, start, len);
+                Arrays.fill(out, to, to + n, (byte) ' ');
+                to += n;
+                int copyLen = end - start;
+                if (copyLen > 0) {
+                    System.arraycopy(value, start, out, to, copyLen);
+                    to += copyLen;
+                }
+                out[to++] = '\n';
+                start = skipLineSeparator(value, end, len);
+            }
+            return new String(out, LATIN1);
+        }
+        int remove = (n == Integer.MIN_VALUE) ? Integer.MAX_VALUE : -n;
+        int outLen = 0;
+        int start = 0;
+        while (start < len) {
+            int end = indexOfLineSeparator(value, start, len);
+            int copyStart = (remove == 0) ? start
+                    : start + Math.min(remove, indexOfNonWhitespace(value, start, end) - start);
+            outLen += (end - copyStart) + 1;
+            start = skipLineSeparator(value, end, len);
+        }
+        if (outLen < 0) {
+            throw new OutOfMemoryError("Required length exceeds implementation limit");
+        }
+        byte[] out = new byte[outLen];
+        int to = 0;
+        start = 0;
+        while (start < len) {
+            int end = indexOfLineSeparator(value, start, len);
+            int copyStart = (remove == 0) ? start
+                    : start + Math.min(remove, indexOfNonWhitespace(value, start, end) - start);
+            int copyLen = end - copyStart;
+            if (copyLen > 0) {
+                System.arraycopy(value, copyStart, out, to, copyLen);
+                to += copyLen;
+            }
+            out[to++] = '\n';
+            start = skipLineSeparator(value, end, len);
+        }
+        return new String(out, LATIN1);
+    }
+
+    static String stripIndent(byte[] value) {
+        int len = value.length;
+        byte last = value[len - 1];
+        boolean optOut = last == '\n' || last == '\r';
+        int outdent = 0;
+        if (!optOut) {
+            outdent = Integer.MAX_VALUE;
+            int start = 0;
+            while (start < len) {
+                int end = indexOfLineSeparator(value, start, len);
+                int firstNonWs = indexOfNonWhitespace(value, start, end);
+                int next = skipLineSeparator(value, end, len);
+                if (firstNonWs < end || next == len) {
+                    outdent = Integer.min(outdent, firstNonWs - start);
+                }
+                start = next;
+            }
+        }
+        byte[] out = new byte[len];
+        int to = 0;
+        int start = 0;
+        while (start < len) {
+            int end = indexOfLineSeparator(value, start, len);
+            int firstNonWs = indexOfNonWhitespace(value, start, end);
+            if (firstNonWs < end) {
+                int lastNonWs = lastIndexOfNonWhitespace(value, firstNonWs, end);
+                int copyStart = start + Math.min(outdent, firstNonWs - start);
+                int copyLen = lastNonWs - copyStart;
+                System.arraycopy(value, copyStart, out, to, copyLen);
+                to += copyLen;
+            }
+            int next = skipLineSeparator(value, end, len);
+            if (next < len || optOut) {
+                out[to++] = '\n';
+            }
+            start = next;
+        }
+        return to == len ? new String(out, LATIN1) : newString(out, 0, to);
+    }
+
+    static String translateEscapes(byte[] value, int first) {
+        int length = value.length;
+        byte[] out = new byte[length];
+        if (first > 0) {
+            System.arraycopy(value, 0, out, 0, first);
+        }
+        int from = first;
+        int to = first;
+        while (from < length) {
+            byte b = value[from++];
+            if (b == '\\') {
+                char ch = from < length ? (char) (value[from++] & 0xff) : '\0';
+                switch (ch) {
+                case 'b' -> b = '\b';
+                case 'f' -> b = '\f';
+                case 'n' -> b = '\n';
+                case 'r' -> b = '\r';
+                case 's' -> b = ' ';
+                case 't' -> b = '\t';
+                case '\'', '\"', '\\' -> b = (byte) ch;
+                case '0', '1', '2', '3', '4', '5', '6', '7' -> {
+                    int limit = Integer.min(from + (ch <= '3' ? 2 : 1), length);
+                    int code = ch - '0';
+                    while (from < limit) {
+                        int d = value[from] & 0xff;
+                        if (d < '0' || '7' < d) {
+                            break;
+                        }
+                        from++;
+                        code = (code << 3) | (d - '0');
+                    }
+                    b = (byte) code;
+                }
+                case '\n' -> {
+                    continue;
+                }
+                case '\r' -> {
+                    if (from < length && value[from] == '\n') {
+                        from++;
+                    }
+                    continue;
+                }
+                default -> {
+                    String msg = String.format(
+                        "Invalid escape sequence: \\%c \\\\u%04X",
+                        ch, (int) ch);
+                    throw new IllegalArgumentException(msg);
+                }
+                }
+            }
+            out[to++] = b;
+        }
+        return newString(out, 0, to);
     }
 
     static String strip(byte[] value) {

@@ -69,7 +69,7 @@ class StringCoding {
     private static int countNonZeroAsciiUTF16(byte[] ba, int off, int strlen) {
         int limit = off + strlen;
         for (int i = off; i < limit; i++) {
-            char c = StringUTF16.charAt(ba, i);
+            char c = StringUTF16.getChar(ba, i);
             if (c == 0 || c > 0x7F) {
                 return i - off;
             }
