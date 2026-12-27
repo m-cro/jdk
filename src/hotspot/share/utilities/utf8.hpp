@@ -80,10 +80,7 @@ class UTF8 : AllStatic {
   static int unicode_length(const char* utf8_str, bool& is_latin1, bool& has_multibyte);
 
   // returns the unicode length of a non-0-terminated utf8 string
-  static int unicode_length(const char* utf8_str, size_t len) {
-    bool is_latin1, has_multibyte;
-    return unicode_length(utf8_str, len, is_latin1, has_multibyte);
-  }
+  static int unicode_length(const char* utf8_str, size_t len);
   static int unicode_length(const char* utf8_str, size_t len, bool& is_latin1, bool& has_multibyte);
 
   // converts a utf8 string to a unicode string

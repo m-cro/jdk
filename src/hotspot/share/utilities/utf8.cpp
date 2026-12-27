@@ -102,16 +102,41 @@ char* UTF8::next_character(const char* str, jint* value) {
 // a 2 or 3-byte multi-byte sequence, all others are either characters
 // themselves or else the start of a multi-byte character.
 
+static size_t ascii_prefix_length(const char* str, size_t len) {
+  const uint64_t high_bit_mask = UINT64_C(0x8080808080808080);
+  size_t i = 0;
+  while (len - i >= sizeof(uint64_t)) {
+    uint64_t word;
+    memcpy(&word, str + i, sizeof(word));
+    if ((word & high_bit_mask) != 0) {
+      break;
+    }
+    i += sizeof(uint64_t);
+  }
+  return i;
+}
+
 // Calculate the unicode length of a utf8 string of known size
 // by counting bytes of the form 10xxxxxx and deducting this count
 // from the total byte count.  The utf8 string must be in
 // legal form which has been verified in the format checker.
+int UTF8::unicode_length(const char* str, size_t len) {
+  size_t num_chars = len;
+  for (size_t i = ascii_prefix_length(str, len); i < len; i++) {
+    unsigned char c = str[i];
+    if ((c & 0xC0) == 0x80) {
+      --num_chars;
+    }
+  }
+  return checked_cast<int>(num_chars);
+}
+
 int UTF8::unicode_length(const char* str, size_t len, bool& is_latin1, bool& has_multibyte) {
   size_t num_chars = len;
   has_multibyte = false;
   is_latin1 = true;
   unsigned char prev = 0;
-  for (size_t i = 0; i < len; i++) {
+  for (size_t i = ascii_prefix_length(str, len); i < len; i++) {
     unsigned char c = str[i];
     if ((c & 0xC0) == 0x80) {
       // Multibyte, check if valid latin1 character.

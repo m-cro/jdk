@@ -746,21 +746,54 @@ bool java_lang_String::equals(oop java_string, const char* utf8_string, size_t u
          "must be java_string");
   typeArrayOop value = java_lang_String::value_no_keepalive(java_string);
   int length = java_lang_String::length(java_string, value);
-  int unicode_length = UTF8::unicode_length(utf8_string, utf8_len);
-  if (length != unicode_length) {
+  if (length < 0 || static_cast<size_t>(length) > utf8_len) {
     return false;
   }
   bool is_latin1 = java_lang_String::is_latin1(java_string);
+  int i = 0;
+  if (!is_latin1) {
+    for (; i < length; i++) {
+      unsigned char b = static_cast<unsigned char>(utf8_string[i]);
+      if (b >= 0x80) {
+        break;
+      }
+      if (value->char_at(i) != b) {
+        return false;
+      }
+    }
+  } else {
+    for (; i < length; i++) {
+      unsigned char b = static_cast<unsigned char>(utf8_string[i]);
+      if (b >= 0x80) {
+        break;
+      }
+      if ((((jchar) value->byte_at(i)) & 0xff) != b) {
+        return false;
+      }
+    }
+  }
+  if (i == length) {
+    if (static_cast<size_t>(length) == utf8_len) {
+      return true;
+    }
+    // Malformed input may end in continuation bytes, which do not add to the Unicode length.
+    return UTF8::unicode_length(utf8_string + i, utf8_len - static_cast<size_t>(i)) == 0;
+  }
+  int remaining_unicode_len = UTF8::unicode_length(utf8_string + i, utf8_len - static_cast<size_t>(i));
+  if (length - i != remaining_unicode_len) {
+    return false;
+  }
+  utf8_string += i;
   jchar c;
   if (!is_latin1) {
-    for (int i = 0; i < unicode_length; i++) {
+    for (; i < length; i++) {
       utf8_string = UTF8::next(utf8_string, &c);
       if (value->char_at(i) != c) {
         return false;
       }
     }
   } else {
-    for (int i = 0; i < unicode_length; i++) {
+    for (; i < length; i++) {
       utf8_string = UTF8::next(utf8_string, &c);
       if ((((jchar) value->byte_at(i)) & 0xff) != c) {
         return false;

@@ -186,12 +186,22 @@ class java_lang_String : AllStatic {
 
   static unsigned int hash_code(const char* utf8_str, size_t utf8_len) {
     unsigned int h = 0;
-    int unicode_length = UTF8::unicode_length(utf8_str, utf8_len);
-
-    jchar c;
-    while (unicode_length-- > 0) {
-      utf8_str = UTF8::next(utf8_str, &c);
-      h = 31 * h + ((unsigned int)c);
+    for (size_t i = 0; i < utf8_len; i++) {
+      unsigned char b = static_cast<unsigned char>(utf8_str[i]);
+      if (b < 0x80) {
+        h = 31 * h + static_cast<unsigned int>(b);
+      } else {
+        // Defer non-ASCII tail to UTF8 decoding to preserve exact behavior
+        // on malformed modified-UTF-8 inputs (e.g. JNI NewStringUTF).
+        const char* ptr = utf8_str + i;
+        int unicode_length = UTF8::unicode_length(ptr, utf8_len - i);
+        jchar c;
+        while (unicode_length-- > 0) {
+          ptr = UTF8::next(ptr, &c);
+          h = 31 * h + ((unsigned int)c);
+        }
+        return h;
+      }
     }
     return h;
   }
