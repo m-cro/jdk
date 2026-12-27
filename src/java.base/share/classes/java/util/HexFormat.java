@@ -33,7 +33,6 @@ import jdk.internal.util.HexDigits;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
-import java.nio.CharBuffer;
 
 /**
  * {@code HexFormat} converts between bytes and chars and hex-encoded strings which may include
@@ -390,6 +389,32 @@ public final class HexFormat {
 
         int length = toIndex - fromIndex;
         if (length > 0) {
+            if (out instanceof StringBuilder sb && prefix.isEmpty() && suffix.isEmpty() && delimiter.length() <= 1) {
+                int extra = delimiter.isEmpty() ? 0 : 1;
+                long needed = sb.length() + (length * (2L + extra) - extra);
+                if (needed <= Integer.MAX_VALUE) {
+                    sb.ensureCapacity((int) needed);
+                }
+                short pair = HexDigits.digitPair(bytes[fromIndex], ucase);
+                sb.append((char) (pair & 0xff));
+                sb.append((char) ((pair >>> 8) & 0xff));
+                if (extra == 0) {
+                    for (int i = fromIndex + 1; i < toIndex; i++) {
+                        pair = HexDigits.digitPair(bytes[i], ucase);
+                        sb.append((char) (pair & 0xff));
+                        sb.append((char) ((pair >>> 8) & 0xff));
+                    }
+                } else {
+                    char sep = delimiter.charAt(0);
+                    for (int i = fromIndex + 1; i < toIndex; i++) {
+                        sb.append(sep);
+                        pair = HexDigits.digitPair(bytes[i], ucase);
+                        sb.append((char) (pair & 0xff));
+                        sb.append((char) ((pair >>> 8) & 0xff));
+                    }
+                }
+                return out;
+            }
             try {
                 String s = formatOptDelimiter(bytes, fromIndex, toIndex);
                 if (s != null) {
@@ -518,29 +543,27 @@ public final class HexFormat {
         Objects.requireNonNull(string, "string");
         Objects.checkFromToIndex(fromIndex, toIndex, string.length());
 
-        if (fromIndex != 0 || toIndex != string.length()) {
-            string = string.subSequence(fromIndex, toIndex);
-        }
-
-        if (string.isEmpty())
+        int strLen = toIndex - fromIndex;
+        if (strLen == 0)
             return EMPTY_BYTES;
         if (delimiter.isEmpty() && prefix.isEmpty() && suffix.isEmpty())
-            return parseNoDelimiter(string);
+            return parseNoDelimiter(string, fromIndex, toIndex);
 
         // avoid overflow for max length prefix or suffix
         long valueChars = prefix.length() + 2L + suffix.length();
         long stride = valueChars + delimiter.length();
-        if ((string.length() - valueChars) % stride != 0)
+        if ((strLen - valueChars) % stride != 0)
             throw new IllegalArgumentException("extra or missing delimiters " +
                     "or values consisting of prefix, two hexadecimal digits, and suffix");
 
-        checkLiteral(string, 0, prefix);
-        checkLiteral(string, string.length() - suffix.length(), suffix);
-        String between = suffix + delimiter + prefix;
-        final int len = (int)((string.length() - valueChars) / stride + 1L);
+        checkLiteral(string, fromIndex, prefix);
+        checkLiteral(string, toIndex - suffix.length(), suffix);
+        String between = (prefix.isEmpty() && suffix.isEmpty())
+                ? delimiter : suffix + delimiter + prefix;
+        final int len = (int)((strLen - valueChars) / stride + 1L);
         byte[] bytes = new byte[len];
         int i, offset;
-        for (i = 0, offset = prefix.length(); i < len - 1; i++, offset += 2 + between.length()) {
+        for (i = 0, offset = fromIndex + prefix.length(); i < len - 1; i++, offset += 2 + between.length()) {
             bytes[i] = (byte) fromHexDigits(string, offset);
             checkLiteral(string, offset + 2, between);
         }
@@ -571,8 +594,57 @@ public final class HexFormat {
     public byte[] parseHex(char[] chars, int fromIndex, int toIndex) {
         Objects.requireNonNull(chars, "chars");
         Objects.checkFromToIndex(fromIndex, toIndex, chars.length);
-        CharBuffer cb = CharBuffer.wrap(chars, fromIndex, toIndex - fromIndex);
-        return parseHex(cb);
+
+        int strLen = toIndex - fromIndex;
+        if (strLen == 0)
+            return EMPTY_BYTES;
+        if (delimiter.isEmpty() && prefix.isEmpty() && suffix.isEmpty()) {
+            if ((strLen & 1) != 0)
+                throw new IllegalArgumentException("string length not even: " + strLen);
+            byte[] bytes = new byte[strLen / 2];
+            for (int i = 0; i < bytes.length; i++) {
+                int idx = fromIndex + i * 2;
+                bytes[i] = (byte) ((fromHexDigit(chars[idx]) << 4) | fromHexDigit(chars[idx + 1]));
+            }
+            return bytes;
+        }
+
+        // avoid overflow for max length prefix or suffix
+        long valueChars = prefix.length() + 2L + suffix.length();
+        long stride = valueChars + delimiter.length();
+        if ((strLen - valueChars) % stride != 0)
+            throw new IllegalArgumentException("extra or missing delimiters " +
+                    "or values consisting of prefix, two hexadecimal digits, and suffix");
+
+        checkLiteral(chars, fromIndex, prefix);
+        checkLiteral(chars, toIndex - suffix.length(), suffix);
+        String between = (prefix.isEmpty() && suffix.isEmpty())
+                ? delimiter : suffix + delimiter + prefix;
+        final int len = (int)((strLen - valueChars) / stride + 1L);
+        byte[] bytes = new byte[len];
+        int i, offset;
+        for (i = 0, offset = fromIndex + prefix.length(); i < len - 1; i++, offset += 2 + between.length()) {
+            bytes[i] = (byte) ((fromHexDigit(chars[offset]) << 4) | fromHexDigit(chars[offset + 1]));
+            checkLiteral(chars, offset + 2, between);
+        }
+        bytes[i] = (byte) ((fromHexDigit(chars[offset]) << 4) | fromHexDigit(chars[offset + 1]));
+
+        return bytes;
+    }
+
+    private static void checkLiteral(char[] chars, int index, String literal) {
+        if (literal.isEmpty() ||
+                (literal.length() == 1 && literal.charAt(0) == chars[index])) {
+            return;
+        }
+        for (int i = 0; i < literal.length(); i++) {
+            if (chars[index + i] != literal.charAt(i)) {
+                throw new IllegalArgumentException(escapeNL("found: \"" +
+                        new String(chars, index, literal.length()) +
+                        "\", expected: \"" + literal + "\", index: " + index +
+                        " ch: " + (int)chars[index + i]));
+            }
+        }
     }
 
     /**
@@ -673,8 +745,9 @@ public final class HexFormat {
      */
     public String toHexDigits(byte value) {
         byte[] rep = new byte[2];
-        rep[0] = (byte)toHighHexDigit(value);
-        rep[1] = (byte)toLowHexDigit(value);
+        short pair = HexDigits.digitPair(value, ucase);
+        rep[0] = (byte)pair;
+        rep[1] = (byte)(pair >>> 8);
         return jla.uncheckedNewStringWithLatin1Bytes(rep);
     }
 
@@ -702,10 +775,12 @@ public final class HexFormat {
      */
     public String toHexDigits(short value) {
         byte[] rep = new byte[4];
-        rep[0] = (byte)toHighHexDigit((byte)(value >> 8));
-        rep[1] = (byte)toLowHexDigit((byte)(value >> 8));
-        rep[2] = (byte)toHighHexDigit((byte)value);
-        rep[3] = (byte)toLowHexDigit((byte)value);
+        short pair = HexDigits.digitPair(value >>> 8, ucase);
+        rep[0] = (byte)pair;
+        rep[1] = (byte)(pair >>> 8);
+        pair = HexDigits.digitPair(value, ucase);
+        rep[2] = (byte)pair;
+        rep[3] = (byte)(pair >>> 8);
 
         return jla.uncheckedNewStringWithLatin1Bytes(rep);
     }
@@ -722,14 +797,18 @@ public final class HexFormat {
      */
     public String toHexDigits(int value) {
         byte[] rep = new byte[8];
-        rep[0] = (byte)toHighHexDigit((byte)(value >> 24));
-        rep[1] = (byte)toLowHexDigit((byte)(value >> 24));
-        rep[2] = (byte)toHighHexDigit((byte)(value >> 16));
-        rep[3] = (byte)toLowHexDigit((byte)(value >> 16));
-        rep[4] = (byte)toHighHexDigit((byte)(value >> 8));
-        rep[5] = (byte)toLowHexDigit((byte)(value >> 8));
-        rep[6] = (byte)toHighHexDigit((byte)value);
-        rep[7] = (byte)toLowHexDigit((byte)value);
+        short pair = HexDigits.digitPair(value >>> 24, ucase);
+        rep[0] = (byte)pair;
+        rep[1] = (byte)(pair >>> 8);
+        pair = HexDigits.digitPair(value >>> 16, ucase);
+        rep[2] = (byte)pair;
+        rep[3] = (byte)(pair >>> 8);
+        pair = HexDigits.digitPair(value >>> 8, ucase);
+        rep[4] = (byte)pair;
+        rep[5] = (byte)(pair >>> 8);
+        pair = HexDigits.digitPair(value, ucase);
+        rep[6] = (byte)pair;
+        rep[7] = (byte)(pair >>> 8);
 
         return jla.uncheckedNewStringWithLatin1Bytes(rep);
     }
@@ -746,22 +825,30 @@ public final class HexFormat {
      */
     public String toHexDigits(long value) {
         byte[] rep = new byte[16];
-        rep[0] = (byte)toHighHexDigit((byte)(value >>> 56));
-        rep[1] = (byte)toLowHexDigit((byte)(value >>> 56));
-        rep[2] = (byte)toHighHexDigit((byte)(value >>> 48));
-        rep[3] = (byte)toLowHexDigit((byte)(value >>> 48));
-        rep[4] = (byte)toHighHexDigit((byte)(value >>> 40));
-        rep[5] = (byte)toLowHexDigit((byte)(value >>> 40));
-        rep[6] = (byte)toHighHexDigit((byte)(value >>> 32));
-        rep[7] = (byte)toLowHexDigit((byte)(value >>> 32));
-        rep[8] = (byte)toHighHexDigit((byte)(value >>> 24));
-        rep[9] = (byte)toLowHexDigit((byte)(value >>> 24));
-        rep[10] = (byte)toHighHexDigit((byte)(value >>> 16));
-        rep[11] = (byte)toLowHexDigit((byte)(value >>> 16));
-        rep[12] = (byte)toHighHexDigit((byte)(value >>> 8));
-        rep[13] = (byte)toLowHexDigit((byte)(value >>> 8));
-        rep[14] = (byte)toHighHexDigit((byte)value);
-        rep[15] = (byte)toLowHexDigit((byte)value);
+        short pair = HexDigits.digitPair((int)(value >>> 56), ucase);
+        rep[0] = (byte)pair;
+        rep[1] = (byte)(pair >>> 8);
+        pair = HexDigits.digitPair((int)(value >>> 48), ucase);
+        rep[2] = (byte)pair;
+        rep[3] = (byte)(pair >>> 8);
+        pair = HexDigits.digitPair((int)(value >>> 40), ucase);
+        rep[4] = (byte)pair;
+        rep[5] = (byte)(pair >>> 8);
+        pair = HexDigits.digitPair((int)(value >>> 32), ucase);
+        rep[6] = (byte)pair;
+        rep[7] = (byte)(pair >>> 8);
+        pair = HexDigits.digitPair((int)(value >>> 24), ucase);
+        rep[8] = (byte)pair;
+        rep[9] = (byte)(pair >>> 8);
+        pair = HexDigits.digitPair((int)(value >>> 16), ucase);
+        rep[10] = (byte)pair;
+        rep[11] = (byte)(pair >>> 8);
+        pair = HexDigits.digitPair((int)(value >>> 8), ucase);
+        rep[12] = (byte)pair;
+        rep[13] = (byte)(pair >>> 8);
+        pair = HexDigits.digitPair((int)value, ucase);
+        rep[14] = (byte)pair;
+        rep[15] = (byte)(pair >>> 8);
 
         return jla.uncheckedNewStringWithLatin1Bytes(rep);
     }
@@ -800,18 +887,21 @@ public final class HexFormat {
      * A valid string consists only of an even number of hex digits.
      *
      * @param string a string containing an even number of only hex digits
+     * @param fromIndex the initial index of the range, inclusive
+     * @param toIndex the final index of the range, exclusive
      * @return a byte array
      * @throws IllegalArgumentException if the string length is not valid or
      *          the string contains non-hexadecimal characters
      */
-    private static byte[] parseNoDelimiter(CharSequence string) {
-        if ((string.length() & 1) != 0)
+    private static byte[] parseNoDelimiter(CharSequence string, int fromIndex, int toIndex) {
+        int strLen = toIndex - fromIndex;
+        if ((strLen & 1) != 0)
             throw new IllegalArgumentException("string length not even: " +
-                    string.length());
+                    strLen);
 
-        byte[] bytes = new byte[string.length() / 2];
+        byte[] bytes = new byte[strLen / 2];
         for (int i = 0; i < bytes.length; i++) {
-            bytes[i] = (byte) fromHexDigits(string, i * 2);
+            bytes[i] = (byte) fromHexDigits(string, fromIndex + i * 2);
         }
 
         return bytes;
