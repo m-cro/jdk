@@ -144,9 +144,18 @@ public final class ZoneRules implements Serializable {
      */
     private final ZoneOffsetTransitionRule[] lastRules;
     /**
+     * Transitions for one year, with its start (inclusive) and end (exclusive) in epoch seconds.
+     */
+    private record YearCache(int year, long startEpochSec, long endEpochSec,
+                             ZoneOffsetTransition[] transArray) {}
+    /**
      * The map of recent transitions.
      */
     private final transient ConcurrentMap<Integer, ZoneOffsetTransition[]> lastRulesCache;
+    /**
+     * The last year computed from lastRules by getOffset(Instant), or null if none.
+     */
+    private transient volatile YearCache lastYearCache;
     /**
      * The zero-length long array.
      */
@@ -516,8 +525,20 @@ public final class ZoneRules implements Serializable {
         // check if using last rules
         if (lastRules.length > 0 &&
                 epochSec > savingsInstantTransitions[savingsInstantTransitions.length - 1]) {
-            int year = findYear(epochSec, wallOffsets[wallOffsets.length - 1]);
-            ZoneOffsetTransition[] transArray = findTransitionArray(year);
+            YearCache yc = lastYearCache;
+            ZoneOffsetTransition[] transArray;
+            if (yc != null && epochSec >= yc.startEpochSec && epochSec < yc.endEpochSec) {
+                transArray = yc.transArray;
+            } else {
+                ZoneOffset lastOffset = wallOffsets[wallOffsets.length - 1];
+                int year = findYear(epochSec, lastOffset);
+                transArray = findTransitionArray(year);
+                if (year < Year.MAX_VALUE) {
+                    long startEpochSec = LocalDateTime.of(year, 1, 1, 0, 0).toEpochSecond(lastOffset);
+                    long endEpochSec = LocalDateTime.of(year + 1, 1, 1, 0, 0).toEpochSecond(lastOffset);
+                    lastYearCache = new YearCache(year, startEpochSec, endEpochSec, transArray);
+                }
+            }
             ZoneOffsetTransition trans = null;
             for (int i = 0; i < transArray.length; i++) {
                 trans = transArray[i];
@@ -751,6 +772,10 @@ public final class ZoneRules implements Serializable {
      * @return the transition array, not null
      */
     private ZoneOffsetTransition[] findTransitionArray(int year) {
+        YearCache yc = lastYearCache;
+        if (yc != null && yc.year == year) {
+            return yc.transArray;
+        }
         Integer yearObj = year;  // should use Year class, but this saves a class load
         ZoneOffsetTransition[] transArray = lastRulesCache.get(yearObj);
         if (transArray != null) {
