@@ -7432,19 +7432,24 @@ instruct vroundD(vReg dst, vReg src, immI rmode) %{
 
 // anytrue
 
-instruct vtest_anytrue_neon(rFlagsReg cr, vReg src1, vReg src2, vReg tmp) %{
+instruct vtest_anytrue_neon(rFlagsReg cr, vReg src1, vReg src2) %{
   predicate(UseSVE == 0 &&
             static_cast<const VectorTestNode*>(n)->get_predicate() == BoolTest::ne);
   match(Set cr (VectorTest src1 src2));
-  effect(TEMP tmp);
-  format %{ "vtest_anytrue_neon $src1\t# KILL $tmp" %}
+  format %{ "vtest_anytrue_neon $src1" %}
   ins_encode %{
     // No need to use src2.
     uint length_in_bytes = Matcher::vector_length_in_bytes(this, $src1);
     assert(length_in_bytes == 8 || length_in_bytes == 16, "must be");
-    __ addv($tmp$$FloatRegister, length_in_bytes == 16 ? __ T16B : __ T8B, $src1$$FloatRegister);
-    __ umov(rscratch1, $tmp$$FloatRegister, __ B, 0);
-    __ cmpw(rscratch1, zr);
+    if (length_in_bytes == 8) {
+      __ fmovd(rscratch1, $src1$$FloatRegister);
+      __ cmp(rscratch1, zr);
+    } else {
+      __ umov(rscratch1, $src1$$FloatRegister, __ D, 0);
+      __ umov(rscratch2, $src1$$FloatRegister, __ D, 1);
+      __ cmp(rscratch1, zr);
+      __ ccmp(rscratch2, zr, 0, __ EQ);
+    }
   %}
   ins_pipe(pipe_slow);
 %}
@@ -7463,19 +7468,24 @@ instruct vtest_anytrue_sve(rFlagsReg cr, pReg src1, pReg src2) %{
 
 // alltrue
 
-instruct vtest_alltrue_neon(rFlagsReg cr, vReg src1, vReg src2, vReg tmp) %{
+instruct vtest_alltrue_neon(rFlagsReg cr, vReg src1, vReg src2) %{
   predicate(UseSVE == 0 &&
             static_cast<const VectorTestNode*>(n)->get_predicate() == BoolTest::overflow);
   match(Set cr (VectorTest src1 src2));
-  effect(TEMP tmp);
-  format %{ "vtest_alltrue_neon $src1\t# KILL $tmp" %}
+  format %{ "vtest_alltrue_neon $src1" %}
   ins_encode %{
     // No need to use src2.
     uint length_in_bytes = Matcher::vector_length_in_bytes(this, $src1);
     assert(length_in_bytes == 8 || length_in_bytes == 16, "must be");
-    __ uminv($tmp$$FloatRegister, length_in_bytes == 16 ? __ T16B : __ T8B, $src1$$FloatRegister);
-    __ umov(rscratch1, $tmp$$FloatRegister, __ B, 0);
-    __ cmpw(rscratch1, 0xff);
+    if (length_in_bytes == 8) {
+      __ fmovd(rscratch1, $src1$$FloatRegister);
+      __ cmn(rscratch1, (unsigned char)1);
+    } else {
+      __ umov(rscratch1, $src1$$FloatRegister, __ D, 0);
+      __ umov(rscratch2, $src1$$FloatRegister, __ D, 1);
+      __ cmn(rscratch1, (unsigned char)1);
+      __ ccmn(rscratch2, 1, 0, __ EQ);
+    }
   %}
   ins_pipe(pipe_slow);
 %}
