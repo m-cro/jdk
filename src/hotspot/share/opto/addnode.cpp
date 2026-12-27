@@ -975,6 +975,16 @@ Node* OrINode::Identity(PhaseGVN* phase) {
       (in(1)->in(1) == in(2) || in(1)->in(2) == in(2))) {
     return in(1);
   }
+  // x | (x & y) => x, x | (y & x) => x
+  if (in(2)->Opcode() == Op_AndI &&
+      (in(2)->in(1) == in(1) || in(2)->in(2) == in(1))) {
+    return in(1);
+  }
+  // (x & y) | x => x, (y & x) | x => x
+  if (in(1)->Opcode() == Op_AndI &&
+      (in(1)->in(1) == in(2) || in(1)->in(2) == in(2))) {
+    return in(2);
+  }
 
   return AddNode::Identity(phase);
 }
@@ -1058,6 +1068,16 @@ Node* OrLNode::Identity(PhaseGVN* phase) {
   if (in(1)->Opcode() == Op_OrL &&
       (in(1)->in(1) == in(2) || in(1)->in(2) == in(2))) {
     return in(1);
+  }
+  // x | (x & y) => x, x | (y & x) => x
+  if (in(2)->Opcode() == Op_AndL &&
+      (in(2)->in(1) == in(1) || in(2)->in(2) == in(1))) {
+    return in(1);
+  }
+  // (x & y) | x => x, (y & x) | x => x
+  if (in(1)->Opcode() == Op_AndL &&
+      (in(1)->in(1) == in(2) || in(1)->in(2) == in(2))) {
+    return in(2);
   }
 
   return AddNode::Identity(phase);

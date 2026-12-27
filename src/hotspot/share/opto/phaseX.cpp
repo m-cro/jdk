@@ -2742,14 +2742,15 @@ void PhaseIterGVN::add_users_of_use_to_worklist(Node* n, Node* use, Unique_Node_
   }
   // If changed AndI/AndL inputs, check RShift/URShift users for "(x & mask) >> shift" optimization opportunity
   // LShiftNode::IdealIL optimizes patterns like: LShift(And(RShift(x, c), Y), c)
-  // Additionally, check for nested And reassociation:
-  // e.g. (x & c1) & c2 -> x & (c1 & c2)
+  // Additionally, check for nested And reassociation and Or absorption:
+  // e.g. (x & c1) & c2 -> x & (c1 & c2), (x & y) | x -> x
   if (use_op == Op_AndI || use_op == Op_AndL) {
+    const int or_op = (use_op == Op_AndI) ? Op_OrI : Op_OrL;
     add_users_to_worklist_if(worklist, use, [&](Node* u) {
       return u->Opcode() == Op_RShiftI || u->Opcode() == Op_RShiftL ||
              u->Opcode() == Op_URShiftI || u->Opcode() == Op_URShiftL ||
              u->Opcode() == Op_LShiftI || u->Opcode() == Op_LShiftL ||
-             u->Opcode() == use_op;
+             u->Opcode() == use_op || u->Opcode() == or_op;
     });
   }
 

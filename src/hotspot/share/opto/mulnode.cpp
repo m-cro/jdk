@@ -683,6 +683,27 @@ Node* AndINode::Identity(PhaseGVN* phase) {
     return in(1);
   }
 
+  // x & (y & x) => y & x, x & (x & y) => x & y
+  if (in(2)->Opcode() == Op_AndI &&
+      (in(2)->in(1) == in(1) || in(2)->in(2) == in(1))) {
+    return in(2);
+  }
+  // (x & y) & x => x & y, (y & x) & x => y & x
+  if (in(1)->Opcode() == Op_AndI &&
+      (in(1)->in(1) == in(2) || in(1)->in(2) == in(2))) {
+    return in(1);
+  }
+  // x & (x | y) => x, x & (y | x) => x
+  if (in(2)->Opcode() == Op_OrI &&
+      (in(2)->in(1) == in(1) || in(2)->in(2) == in(1))) {
+    return in(1);
+  }
+  // (x | y) & x => x, (y | x) & x => x
+  if (in(1)->Opcode() == Op_OrI &&
+      (in(1)->in(1) == in(2) || in(1)->in(2) == in(2))) {
+    return in(2);
+  }
+
   const TypeInt* t1 = phase->type(in(1))->as_int();
   const TypeInt* t2 = phase->type(in(2))->as_int();
 
@@ -797,6 +818,27 @@ Node* AndLNode::Identity(PhaseGVN* phase) {
   // x & x => x
   if (in(1) == in(2)) {
     return in(1);
+  }
+
+  // x & (y & x) => y & x, x & (x & y) => x & y
+  if (in(2)->Opcode() == Op_AndL &&
+      (in(2)->in(1) == in(1) || in(2)->in(2) == in(1))) {
+    return in(2);
+  }
+  // (x & y) & x => x & y, (y & x) & x => y & x
+  if (in(1)->Opcode() == Op_AndL &&
+      (in(1)->in(1) == in(2) || in(1)->in(2) == in(2))) {
+    return in(1);
+  }
+  // x & (x | y) => x, x & (y | x) => x
+  if (in(2)->Opcode() == Op_OrL &&
+      (in(2)->in(1) == in(1) || in(2)->in(2) == in(1))) {
+    return in(1);
+  }
+  // (x | y) & x => x, (y | x) & x => x
+  if (in(1)->Opcode() == Op_OrL &&
+      (in(1)->in(1) == in(2) || in(1)->in(2) == in(2))) {
+    return in(2);
   }
 
   const TypeLong* t1 = phase->type(in(1))->as_long();
