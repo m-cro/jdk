@@ -28,9 +28,10 @@ package java.util.zip;
 import java.io.OutputStream;
 import java.io.IOException;
 import java.nio.charset.Charset;
-import java.util.Objects;
-import java.util.Vector;
+import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.Objects;
+import jdk.internal.util.ByteArrayLittleEndian;
 import static java.util.zip.ZipConstants64.*;
 import static java.util.zip.ZipEntry.isCENHeaderValid;
 import static java.util.zip.ZipUtils.*;
@@ -66,14 +67,22 @@ public class ZipOutputStream extends DeflaterOutputStream implements ZipConstant
     private static class XEntry {
         final ZipEntry entry;
         final long offset;
-        public XEntry(ZipEntry entry, long offset) {
+        final byte[] nameBytes;
+        final byte[] commentBytes;
+        final String commentRef;
+        public XEntry(ZipEntry entry, long offset, byte[] nameBytes,
+                      byte[] commentBytes, String commentRef) {
             this.entry = entry;
             this.offset = offset;
+            this.nameBytes = nameBytes;
+            this.commentBytes = commentBytes;
+            this.commentRef = commentRef;
         }
     }
 
     private XEntry current;
-    private Vector<XEntry> xentries = new Vector<>();
+    private ArrayList<XEntry> xentries = new ArrayList<>();
+    private final byte[] headerBuf = new byte[128];
     private HashSet<String> names = new HashSet<>();
     private CRC32 crc = new CRC32();
     private long written = 0;
@@ -267,8 +276,10 @@ public class ZipOutputStream extends DeflaterOutputStream implements ZipConstant
         }
         // Verify that entry name and comment can be encoded
         byte[] nameBytes = checkEncodable(e.name, "unmappable character in ZIP entry name");
-        if (e.comment != null) {
-            checkEncodable(e.comment, "unmappable character in ZIP entry comment");
+        String comment = e.comment;
+        byte[] commentBytes = null;
+        if (comment != null) {
+            commentBytes = checkEncodable(comment, "unmappable character in ZIP entry comment");
         }
         if (! names.add(e.name)) {
             throw new ZipException("duplicate entry: " + e.name);
@@ -281,9 +292,9 @@ public class ZipOutputStream extends DeflaterOutputStream implements ZipConstant
         if (!isCENHeaderValid(e.name, e.extra, e.comment) ) {
             throw new ZipException("invalid CEN header (bad header size)");
         }
-        current = new XEntry(e, written);
+        current = new XEntry(e, written, nameBytes, commentBytes, comment);
         xentries.add(current);
-        writeLOC(current, nameBytes);
+        writeLOC(current);
     }
 
     // Throws ZipException if the given string cannot be encoded
@@ -446,44 +457,36 @@ public class ZipOutputStream extends DeflaterOutputStream implements ZipConstant
     /*
      * Writes local file (LOC) header for specified entry.
      */
-    private void writeLOC(XEntry xentry, byte[] nameBytes) throws IOException {
+    private void writeLOC(XEntry xentry) throws IOException {
         ZipEntry e = xentry.entry;
+        byte[] nameBytes = xentry.nameBytes;
         int flag = e.flag;
         boolean hasZip64 = false;
         int elen = getExtraLen(e.extra);
+        int ver;
+        long crc, csize, size;
 
-        writeInt(LOCSIG);               // LOC header signature
         if ((flag & 8) == 8) {
-            writeShort(version(e));     // version needed to extract
-            writeShort(flag);           // general purpose bit flag
-            writeShort(e.method);       // compression method
-            writeInt(e.xdostime);       // last modification time
+            ver = version(e);           // version needed to extract
             // store size, uncompressed size, and crc-32 in data descriptor
             // immediately following compressed entry data
-            writeInt(0);
-            writeInt(0);
-            writeInt(0);
+            crc = 0;
+            csize = 0;
+            size = 0;
         } else {
             if (e.csize >= ZIP64_MAGICVAL || e.size >= ZIP64_MAGICVAL) {
                 hasZip64 = true;
-                writeShort(45);         // ver 4.5 for zip64
+                ver = 45;               // ver 4.5 for zip64
+                csize = ZIP64_MAGICVAL;
+                size = ZIP64_MAGICVAL;
+                elen += 20;             // headid(2) + size(2) + size(8) + csize(8)
             } else {
-                writeShort(version(e)); // version needed to extract
+                ver = version(e);       // version needed to extract
+                csize = e.csize;        // compressed size
+                size = e.size;          // uncompressed size
             }
-            writeShort(flag);           // general purpose bit flag
-            writeShort(e.method);       // compression method
-            writeInt(e.xdostime);       // last modification time
-            writeInt(e.crc);            // crc-32
-            if (hasZip64) {
-                writeInt(ZIP64_MAGICVAL);
-                writeInt(ZIP64_MAGICVAL);
-                elen += 20;        //headid(2) + size(2) + size(8) + csize(8)
-            } else {
-                writeInt(e.csize);  // compressed size
-                writeInt(e.size);   // uncompressed size
-            }
+            crc = e.crc;                // crc-32
         }
-        writeShort(nameBytes.length);
 
         int elenEXTT = 0;         // info-zip extended timestamp
         int flagEXTT = 0;
@@ -505,50 +508,76 @@ public class ZipOutputStream extends DeflaterOutputStream implements ZipConstant
             flagEXTT |= EXTT_FLAT_CT;
             uctime = fileTimeToUnixTime(e.ctime);
         }
+        boolean useNtfs = false;
         if (flagEXTT != 0) {
             // to use ntfs time if any m/a/ctime is beyond unixtime upper bound
             if (umtime > UPPER_UNIXTIME_BOUND ||
                 uatime > UPPER_UNIXTIME_BOUND ||
                 uctime > UPPER_UNIXTIME_BOUND) {
+                useNtfs = true;
                 elen += 36;                // NTFS time, total 36 bytes
             } else {
                 elen += (elenEXTT + 5);    // headid(2) + size(2) + flag(1) + data
             }
         }
-        writeShort(elen);
+
+        byte[] buf = headerBuf;
+        ByteArrayLittleEndian.setInt(buf, 0, (int) LOCSIG);
+        ByteArrayLittleEndian.setUnsignedShort(buf, 4, ver);
+        ByteArrayLittleEndian.setUnsignedShort(buf, 6, flag);
+        ByteArrayLittleEndian.setUnsignedShort(buf, 8, e.method);
+        ByteArrayLittleEndian.setInt(buf, 10, (int) e.xdostime);
+        ByteArrayLittleEndian.setInt(buf, 14, (int) crc);
+        ByteArrayLittleEndian.setInt(buf, 18, (int) csize);
+        ByteArrayLittleEndian.setInt(buf, 22, (int) size);
+        ByteArrayLittleEndian.setUnsignedShort(buf, 26, nameBytes.length);
+        ByteArrayLittleEndian.setUnsignedShort(buf, 28, elen);
+        writeBytes(buf, 0, LOCHDR);
         writeBytes(nameBytes, 0, nameBytes.length);
+
+        int pos = 0;
         if (hasZip64) {
-            writeShort(EXTID_ZIP64);
-            writeShort(16);
-            writeLong(e.size);
-            writeLong(e.csize);
+            ByteArrayLittleEndian.setUnsignedShort(buf, pos, EXTID_ZIP64);
+            ByteArrayLittleEndian.setUnsignedShort(buf, pos + 2, 16);
+            ByteArrayLittleEndian.setLong(buf, pos + 4, e.size);
+            ByteArrayLittleEndian.setLong(buf, pos + 12, e.csize);
+            pos += 20;
         }
         if (flagEXTT != 0) {
-            if (umtime > UPPER_UNIXTIME_BOUND ||
-                uatime > UPPER_UNIXTIME_BOUND ||
-                uctime > UPPER_UNIXTIME_BOUND) {
-                writeShort(EXTID_NTFS);    // id
-                writeShort(32);            // data size
-                writeInt(0);               // reserved
-                writeShort(0x0001);        // NTFS attr tag
-                writeShort(24);
-                writeLong(e.mtime == null ? WINDOWS_TIME_NOT_AVAILABLE
-                                          : fileTimeToWinTime(e.mtime));
-                writeLong(e.atime == null ? WINDOWS_TIME_NOT_AVAILABLE
-                                          : fileTimeToWinTime(e.atime));
-                writeLong(e.ctime == null ? WINDOWS_TIME_NOT_AVAILABLE
-                                          : fileTimeToWinTime(e.ctime));
+            if (useNtfs) {
+                ByteArrayLittleEndian.setUnsignedShort(buf, pos, EXTID_NTFS);
+                ByteArrayLittleEndian.setUnsignedShort(buf, pos + 2, 32);
+                ByteArrayLittleEndian.setInt(buf, pos + 4, 0);        // reserved
+                ByteArrayLittleEndian.setUnsignedShort(buf, pos + 8, 0x0001); // NTFS attr tag
+                ByteArrayLittleEndian.setUnsignedShort(buf, pos + 10, 24);
+                ByteArrayLittleEndian.setLong(buf, pos + 12, e.mtime == null
+                        ? WINDOWS_TIME_NOT_AVAILABLE : fileTimeToWinTime(e.mtime));
+                ByteArrayLittleEndian.setLong(buf, pos + 20, e.atime == null
+                        ? WINDOWS_TIME_NOT_AVAILABLE : fileTimeToWinTime(e.atime));
+                ByteArrayLittleEndian.setLong(buf, pos + 28, e.ctime == null
+                        ? WINDOWS_TIME_NOT_AVAILABLE : fileTimeToWinTime(e.ctime));
+                pos += 36;
             } else {
-                writeShort(EXTID_EXTT);
-                writeShort(elenEXTT + 1);  // flag + data
-                writeByte(flagEXTT);
-                if (e.mtime != null)
-                    writeInt(umtime);
-                if (e.atime != null)
-                    writeInt(uatime);
-                if (e.ctime != null)
-                    writeInt(uctime);
+                ByteArrayLittleEndian.setUnsignedShort(buf, pos, EXTID_EXTT);
+                ByteArrayLittleEndian.setUnsignedShort(buf, pos + 2, elenEXTT + 1); // flag + data
+                buf[pos + 4] = (byte) flagEXTT;
+                pos += 5;
+                if (e.mtime != null) {
+                    ByteArrayLittleEndian.setInt(buf, pos, (int) umtime);
+                    pos += 4;
+                }
+                if (e.atime != null) {
+                    ByteArrayLittleEndian.setInt(buf, pos, (int) uatime);
+                    pos += 4;
+                }
+                if (e.ctime != null) {
+                    ByteArrayLittleEndian.setInt(buf, pos, (int) uctime);
+                    pos += 4;
+                }
             }
+        }
+        if (pos > 0) {
+            writeBytes(buf, 0, pos);
         }
         writeExtra(e.extra);
         locoff = written;
@@ -558,14 +587,17 @@ public class ZipOutputStream extends DeflaterOutputStream implements ZipConstant
      * Writes extra data descriptor (EXT) for specified entry.
      */
     private void writeEXT(ZipEntry e) throws IOException {
-        writeInt(EXTSIG);           // EXT header signature
-        writeInt(e.crc);            // crc-32
+        byte[] buf = headerBuf;
+        ByteArrayLittleEndian.setInt(buf, 0, (int) EXTSIG);
+        ByteArrayLittleEndian.setInt(buf, 4, (int) e.crc);
         if (e.csize >= ZIP64_MAGICVAL || e.size >= ZIP64_MAGICVAL) {
-            writeLong(e.csize);
-            writeLong(e.size);
+            ByteArrayLittleEndian.setLong(buf, 8, e.csize);
+            ByteArrayLittleEndian.setLong(buf, 16, e.size);
+            writeBytes(buf, 0, ZIP64_EXTHDR);
         } else {
-            writeInt(e.csize);          // compressed size
-            writeInt(e.size);           // uncompressed size
+            ByteArrayLittleEndian.setInt(buf, 8, (int) e.csize);
+            ByteArrayLittleEndian.setInt(buf, 12, (int) e.size);
+            writeBytes(buf, 0, EXTHDR);
         }
     }
 
@@ -607,23 +639,8 @@ public class ZipOutputStream extends DeflaterOutputStream implements ZipConstant
             elenZIP64 += 8;              // offset(8)
             hasZip64 = true;
         }
-        writeInt(CENSIG);           // CEN header signature
-        if (hasZip64) {
-            writeShort(versionMadeBy(e,45));         // ver 4.5 for zip64
-            writeShort(45);
-        } else {
-            writeShort(versionMadeBy(e, version));    // version made by
-            writeShort(version);    // version needed to extract
-        }
-        writeShort(flag);           // general purpose bit flag
-        writeShort(e.method);       // compression method
-        writeInt(e.xdostime);       // last modification time
-        writeInt(e.crc);            // crc-32
-        writeInt(csize);            // compressed size
-        writeInt(size);             // uncompressed size
-        byte[] nameBytes = zc.getBytes(e.name);
+        byte[] nameBytes = xentry.nameBytes;
         int nlen = nameBytes.length;
-        writeShort(nlen);
 
         int elen = getExtraLen(e.extra);
         if (hasZip64) {
@@ -632,8 +649,9 @@ public class ZipOutputStream extends DeflaterOutputStream implements ZipConstant
 
         int clen = 0;
         byte[] commentBytes = null;
-        if (e.comment != null) {
-            commentBytes = zc.getBytes(e.comment);
+        String comment = e.comment;
+        if (comment != null) {
+            commentBytes = (comment == xentry.commentRef) ? xentry.commentBytes : zc.getBytes(comment);
             clen = commentBytes.length;
         }
 
@@ -655,11 +673,13 @@ public class ZipOutputStream extends DeflaterOutputStream implements ZipConstant
             flagEXTT |= EXTT_FLAT_CT;
             uctime = fileTimeToUnixTime(e.ctime);
         }
+        boolean useNtfs = false;
         if (flagEXTT != 0) {
             // to use ntfs time if any m/a/ctime is beyond unixtime upper bound
             if (umtime > UPPER_UNIXTIME_BOUND ||
                 uatime > UPPER_UNIXTIME_BOUND ||
                 uctime > UPPER_UNIXTIME_BOUND) {
+                useNtfs = true;
                 elen += 36;         // NTFS time total 36 bytes
             } else {
                 elen += 5;          // headid(2) + sz(2) + flag(1)
@@ -676,52 +696,77 @@ public class ZipOutputStream extends DeflaterOutputStream implements ZipConstant
             throw new ZipException("invalid CEN header (bad header size)");
         }
 
-        writeShort(elen);
-        writeShort(clen);              // file comment length
-        writeShort(0);              // starting disk number
-        writeShort(0);              // internal file attributes (unused)
+        int verNeeded = hasZip64 ? 45 : version;
+        byte[] buf = headerBuf;
+        ByteArrayLittleEndian.setInt(buf, 0, (int) CENSIG);
+        ByteArrayLittleEndian.setUnsignedShort(buf, 4, versionMadeBy(e, verNeeded));
+        ByteArrayLittleEndian.setUnsignedShort(buf, 6, verNeeded);
+        ByteArrayLittleEndian.setUnsignedShort(buf, 8, flag);
+        ByteArrayLittleEndian.setUnsignedShort(buf, 10, e.method);
+        ByteArrayLittleEndian.setInt(buf, 12, (int) e.xdostime);
+        ByteArrayLittleEndian.setInt(buf, 16, (int) e.crc);
+        ByteArrayLittleEndian.setInt(buf, 20, (int) csize);
+        ByteArrayLittleEndian.setInt(buf, 24, (int) size);
+        ByteArrayLittleEndian.setUnsignedShort(buf, 28, nlen);
+        ByteArrayLittleEndian.setUnsignedShort(buf, 30, elen);
+        ByteArrayLittleEndian.setUnsignedShort(buf, 32, clen);
+        ByteArrayLittleEndian.setUnsignedShort(buf, 34, 0);          // starting disk number
+        ByteArrayLittleEndian.setUnsignedShort(buf, 36, 0);          // internal file attributes (unused)
         // extra file attributes, used for storing posix permissions etc.
-        writeInt(e.externalFileAttributes > 0 ? e.externalFileAttributes << 16 : 0);
-        writeInt(offset);           // relative offset of local header
+        ByteArrayLittleEndian.setInt(buf, 38, e.externalFileAttributes > 0 ? e.externalFileAttributes << 16 : 0);
+        ByteArrayLittleEndian.setInt(buf, 42, (int) offset);
+        writeBytes(buf, 0, CENHDR);
         writeBytes(nameBytes, 0, nlen);
 
         // take care of EXTID_ZIP64 and EXTID_EXTT
+        int pos = 0;
         if (hasZip64) {
-            writeShort(EXTID_ZIP64);// Zip64 extra
-            writeShort(elenZIP64);
-            if (size == ZIP64_MAGICVAL)
-                writeLong(e.size);
-            if (csize == ZIP64_MAGICVAL)
-                writeLong(e.csize);
-            if (offset == ZIP64_MAGICVAL)
-                writeLong(xentry.offset);
+            ByteArrayLittleEndian.setUnsignedShort(buf, pos, EXTID_ZIP64);
+            ByteArrayLittleEndian.setUnsignedShort(buf, pos + 2, elenZIP64);
+            pos += 4;
+            if (size == ZIP64_MAGICVAL) {
+                ByteArrayLittleEndian.setLong(buf, pos, e.size);
+                pos += 8;
+            }
+            if (csize == ZIP64_MAGICVAL) {
+                ByteArrayLittleEndian.setLong(buf, pos, e.csize);
+                pos += 8;
+            }
+            if (offset == ZIP64_MAGICVAL) {
+                ByteArrayLittleEndian.setLong(buf, pos, xentry.offset);
+                pos += 8;
+            }
         }
         if (flagEXTT != 0) {
-            if (umtime > UPPER_UNIXTIME_BOUND ||
-                uatime > UPPER_UNIXTIME_BOUND ||
-                uctime > UPPER_UNIXTIME_BOUND) {
-                writeShort(EXTID_NTFS);    // id
-                writeShort(32);            // data size
-                writeInt(0);               // reserved
-                writeShort(0x0001);        // NTFS attr tag
-                writeShort(24);
-                writeLong(e.mtime == null ? WINDOWS_TIME_NOT_AVAILABLE
-                                          : fileTimeToWinTime(e.mtime));
-                writeLong(e.atime == null ? WINDOWS_TIME_NOT_AVAILABLE
-                                          : fileTimeToWinTime(e.atime));
-                writeLong(e.ctime == null ? WINDOWS_TIME_NOT_AVAILABLE
-                                          : fileTimeToWinTime(e.ctime));
+            if (useNtfs) {
+                ByteArrayLittleEndian.setUnsignedShort(buf, pos, EXTID_NTFS);
+                ByteArrayLittleEndian.setUnsignedShort(buf, pos + 2, 32);
+                ByteArrayLittleEndian.setInt(buf, pos + 4, 0);        // reserved
+                ByteArrayLittleEndian.setUnsignedShort(buf, pos + 8, 0x0001); // NTFS attr tag
+                ByteArrayLittleEndian.setUnsignedShort(buf, pos + 10, 24);
+                ByteArrayLittleEndian.setLong(buf, pos + 12, e.mtime == null
+                        ? WINDOWS_TIME_NOT_AVAILABLE : fileTimeToWinTime(e.mtime));
+                ByteArrayLittleEndian.setLong(buf, pos + 20, e.atime == null
+                        ? WINDOWS_TIME_NOT_AVAILABLE : fileTimeToWinTime(e.atime));
+                ByteArrayLittleEndian.setLong(buf, pos + 28, e.ctime == null
+                        ? WINDOWS_TIME_NOT_AVAILABLE : fileTimeToWinTime(e.ctime));
+                pos += 36;
             } else {
-                writeShort(EXTID_EXTT);
+                ByteArrayLittleEndian.setUnsignedShort(buf, pos, EXTID_EXTT);
                 if (e.mtime != null) {
-                    writeShort(5);      // flag + mtime
-                    writeByte(flagEXTT);
-                    writeInt(umtime);
+                    ByteArrayLittleEndian.setUnsignedShort(buf, pos + 2, 5); // flag + mtime
+                    buf[pos + 4] = (byte) flagEXTT;
+                    ByteArrayLittleEndian.setInt(buf, pos + 5, (int) umtime);
+                    pos += 9;
                 } else {
-                    writeShort(1);      // flag only
-                    writeByte(flagEXTT);
+                    ByteArrayLittleEndian.setUnsignedShort(buf, pos + 2, 1); // flag only
+                    buf[pos + 4] = (byte) flagEXTT;
+                    pos += 5;
                 }
             }
+        }
+        if (pos > 0) {
+            writeBytes(buf, 0, pos);
         }
 
         writeExtra(e.extra);
@@ -752,38 +797,41 @@ public class ZipOutputStream extends DeflaterOutputStream implements ZipConstant
                 count = ZIP64_MAGICCOUNT;
             }
         }
+        byte[] buf = headerBuf;
+        int pos = 0;
         if (hasZip64) {
             long off64 = written;
             //zip64 end of central directory record
-            writeInt(ZIP64_ENDSIG);        // zip64 END record signature
-            writeLong(ZIP64_ENDHDR - 12);  // size of zip64 end
-            writeShort(45);                // version made by
-            writeShort(45);                // version needed to extract
-            writeInt(0);                   // number of this disk
-            writeInt(0);                   // central directory start disk
-            writeLong(xentries.size());    // number of directory entries on disk
-            writeLong(xentries.size());    // number of directory entries
-            writeLong(len);                // length of central directory
-            writeLong(off);                // offset of central directory
+            ByteArrayLittleEndian.setInt(buf, pos, (int) ZIP64_ENDSIG);
+            ByteArrayLittleEndian.setLong(buf, pos + 4, ZIP64_ENDHDR - 12);
+            ByteArrayLittleEndian.setUnsignedShort(buf, pos + 12, 45);
+            ByteArrayLittleEndian.setUnsignedShort(buf, pos + 14, 45);
+            ByteArrayLittleEndian.setInt(buf, pos + 16, 0);          // number of this disk
+            ByteArrayLittleEndian.setInt(buf, pos + 20, 0);          // central directory start disk
+            ByteArrayLittleEndian.setLong(buf, pos + 24, xentries.size());
+            ByteArrayLittleEndian.setLong(buf, pos + 32, xentries.size());
+            ByteArrayLittleEndian.setLong(buf, pos + 40, len);
+            ByteArrayLittleEndian.setLong(buf, pos + 48, off);
 
             //zip64 end of central directory locator
-            writeInt(ZIP64_LOCSIG);        // zip64 END locator signature
-            writeInt(0);                   // zip64 END start disk
-            writeLong(off64);              // offset of zip64 END
-            writeInt(1);                   // total number of disks (?)
+            ByteArrayLittleEndian.setInt(buf, pos + 56, (int) ZIP64_LOCSIG);
+            ByteArrayLittleEndian.setInt(buf, pos + 60, 0);          // zip64 END start disk
+            ByteArrayLittleEndian.setLong(buf, pos + 64, off64);
+            ByteArrayLittleEndian.setInt(buf, pos + 72, 1);          // total number of disks (?)
+            pos += ZIP64_ENDHDR + ZIP64_LOCHDR;
         }
-        writeInt(ENDSIG);                 // END record signature
-        writeShort(0);                    // number of this disk
-        writeShort(0);                    // central directory start disk
-        writeShort(count);                // number of directory entries on disk
-        writeShort(count);                // total number of directory entries
-        writeInt(xlen);                   // length of central directory
-        writeInt(xoff);                   // offset of central directory
+        ByteArrayLittleEndian.setInt(buf, pos, (int) ENDSIG);
+        ByteArrayLittleEndian.setUnsignedShort(buf, pos + 4, 0);     // number of this disk
+        ByteArrayLittleEndian.setUnsignedShort(buf, pos + 6, 0);     // central directory start disk
+        ByteArrayLittleEndian.setUnsignedShort(buf, pos + 8, count);
+        ByteArrayLittleEndian.setUnsignedShort(buf, pos + 10, count);
+        ByteArrayLittleEndian.setInt(buf, pos + 12, (int) xlen);
+        ByteArrayLittleEndian.setInt(buf, pos + 16, (int) xoff);
+        ByteArrayLittleEndian.setUnsignedShort(buf, pos + 20, comment != null ? comment.length : 0);
+        pos += ENDHDR;
+        writeBytes(buf, 0, pos);
         if (comment != null) {            // ZIP file comment
-            writeShort(comment.length);
             writeBytes(comment, 0, comment.length);
-        } else {
-            writeShort(0);
         }
     }
 
@@ -836,53 +884,6 @@ public class ZipOutputStream extends DeflaterOutputStream implements ZipConstant
                 writeBytes(extra, off, len - off);
             }
         }
-    }
-
-    /*
-     * Writes a 8-bit byte to the output stream.
-     */
-    private void writeByte(int v) throws IOException {
-        OutputStream out = this.out;
-        out.write(v & 0xff);
-        written += 1;
-    }
-
-    /*
-     * Writes a 16-bit short to the output stream in little-endian byte order.
-     */
-    private void writeShort(int v) throws IOException {
-        OutputStream out = this.out;
-        out.write((v >>> 0) & 0xff);
-        out.write((v >>> 8) & 0xff);
-        written += 2;
-    }
-
-    /*
-     * Writes a 32-bit int to the output stream in little-endian byte order.
-     */
-    private void writeInt(long v) throws IOException {
-        OutputStream out = this.out;
-        out.write((int)((v >>>  0) & 0xff));
-        out.write((int)((v >>>  8) & 0xff));
-        out.write((int)((v >>> 16) & 0xff));
-        out.write((int)((v >>> 24) & 0xff));
-        written += 4;
-    }
-
-    /*
-     * Writes a 64-bit int to the output stream in little-endian byte order.
-     */
-    private void writeLong(long v) throws IOException {
-        OutputStream out = this.out;
-        out.write((int)((v >>>  0) & 0xff));
-        out.write((int)((v >>>  8) & 0xff));
-        out.write((int)((v >>> 16) & 0xff));
-        out.write((int)((v >>> 24) & 0xff));
-        out.write((int)((v >>> 32) & 0xff));
-        out.write((int)((v >>> 40) & 0xff));
-        out.write((int)((v >>> 48) & 0xff));
-        out.write((int)((v >>> 56) & 0xff));
-        written += 8;
     }
 
     /*
