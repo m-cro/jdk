@@ -1704,7 +1704,7 @@ bool MacroAssembler::lookup_secondary_supers_table_const(Register r_sub_klass,
   // We're going to need the bitmap in a vector reg and in a core reg,
   // so load both now.
   ldr(r_bitmap, Address(r_sub_klass, Klass::secondary_supers_bitmap_offset()));
-  if (bit != 0) {
+  if (bit != 0 && !VM_Version::supports_cssc()) {
     ldrd(vtemp, Address(r_sub_klass, Klass::secondary_supers_bitmap_offset()));
   }
   // First check the bitmap to see if super_klass might be present. If
@@ -1715,16 +1715,21 @@ bool MacroAssembler::lookup_secondary_supers_table_const(Register r_sub_klass,
   // Get the first array index that can contain super_klass into r_array_index.
   if (bit != 0) {
     int shift = Klass::SECONDARY_SUPERS_TABLE_MASK - bit;
-    shld(vtemp, vtemp, shift);
-    cnt(vtemp, T8B, vtemp);
-    // If the left shift is so great that all bytes below the most
-    // significant are zero, don't add across all byte lanes, just use
-    // the top byte.
-    if (BitsPerLong - shift <= BitsPerByte) {
-      umov(r_array_index, vtemp, B, BytesPerLong - 1);
+    if (VM_Version::supports_cssc()) {
+      lsl(r_array_index, r_bitmap, shift);
+      cnt(r_array_index, r_array_index);
     } else {
-      addv(vtemp, T8B, vtemp);
-      umov(r_array_index, vtemp, B, 0);
+      shld(vtemp, vtemp, shift);
+      cnt(vtemp, T8B, vtemp);
+      // If the left shift is so great that all bytes below the most
+      // significant are zero, don't add across all byte lanes, just use
+      // the top byte.
+      if (BitsPerLong - shift <= BitsPerByte) {
+        umov(r_array_index, vtemp, B, BytesPerLong - 1);
+      } else {
+        addv(vtemp, T8B, vtemp);
+        umov(r_array_index, vtemp, B, 0);
+      }
     }
   } else {
     mov(r_array_index, (u1)1);
@@ -1820,23 +1825,28 @@ void MacroAssembler::lookup_secondary_supers_table_var(Register r_sub_klass,
   lslv(temp2, r_bitmap, temp2);
   tbz(temp2, Klass::SECONDARY_SUPERS_TABLE_SIZE - 1, L_fallthrough);
 
-  bool must_save_v0 = (vtemp == fnoreg);
-  if (must_save_v0) {
-    // temp1 and result are free, so use them to preserve vtemp
-    vtemp = v0;
-    mov(temp1,  vtemp, D, 0);
-    mov(result, vtemp, D, 1);
-  }
+  if (VM_Version::supports_cssc()) {
+    // Get the first array index that can contain super_klass into r_array_index.
+    cnt(r_array_index, temp2);
+  } else {
+    bool must_save_v0 = (vtemp == fnoreg);
+    if (must_save_v0) {
+      // temp1 and result are free, so use them to preserve vtemp
+      vtemp = v0;
+      mov(temp1,  vtemp, D, 0);
+      mov(result, vtemp, D, 1);
+    }
 
-  // Get the first array index that can contain super_klass into r_array_index.
-  mov(vtemp, D, 0, temp2);
-  cnt(vtemp, T8B, vtemp);
-  addv(vtemp, T8B, vtemp);
-  mov(r_array_index, vtemp, D, 0);
+    // Get the first array index that can contain super_klass into r_array_index.
+    mov(vtemp, D, 0, temp2);
+    cnt(vtemp, T8B, vtemp);
+    addv(vtemp, T8B, vtemp);
+    mov(r_array_index, vtemp, D, 0);
 
-  if (must_save_v0) {
-    mov(vtemp, D, 0, temp1 );
-    mov(vtemp, D, 1, result);
+    if (must_save_v0) {
+      mov(vtemp, D, 0, temp1 );
+      mov(vtemp, D, 1, result);
+    }
   }
 
   // NB! r_array_index is off by 1. It is compensated by keeping r_array_base off by 1 word.
@@ -4094,7 +4104,7 @@ bool MacroAssembler::ldst_can_merge(T rt,
 
   int64_t cur_offset = adr.offset();
   int64_t prev_offset = prev_ldst->offset();
-  size_t diff = abs(cur_offset - prev_offset);
+  size_t diff = ::abs(cur_offset - prev_offset);
   if (diff != prev_size_in_bytes) {
     return false;
   }

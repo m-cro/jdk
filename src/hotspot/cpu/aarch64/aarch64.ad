@@ -2311,6 +2311,12 @@ bool Matcher::match_rule_supported(int opcode) {
         return false;
       }
       break;
+    case Op_MinL:
+    case Op_MaxL:
+      if (!VM_Version::supports_cssc()) {
+        return false;
+      }
+      break;
     case Op_ExpandBits:
     case Op_CompressBits:
       if (!VM_Version::supports_svebitperm()) {
@@ -7851,6 +7857,7 @@ instruct countLeadingZerosL(iRegINoSp dst, iRegL src) %{
 %}
 
 instruct countTrailingZerosI(iRegINoSp dst, iRegIorL2I src) %{
+  predicate(!VM_Version::supports_cssc());
   match(Set dst (CountTrailingZerosI src));
 
   ins_cost(INSN_COST * 2);
@@ -7864,7 +7871,21 @@ instruct countTrailingZerosI(iRegINoSp dst, iRegIorL2I src) %{
   ins_pipe(ialu_reg);
 %}
 
+instruct countTrailingZerosI_cssc(iRegINoSp dst, iRegIorL2I src) %{
+  predicate(VM_Version::supports_cssc());
+  match(Set dst (CountTrailingZerosI src));
+
+  ins_cost(INSN_COST);
+  format %{ "ctzw   $dst, $src" %}
+  ins_encode %{
+    __ ctzw(as_Register($dst$$reg), as_Register($src$$reg));
+  %}
+
+  ins_pipe(ialu_reg);
+%}
+
 instruct countTrailingZerosL(iRegINoSp dst, iRegL src) %{
+  predicate(!VM_Version::supports_cssc());
   match(Set dst (CountTrailingZerosL src));
 
   ins_cost(INSN_COST * 2);
@@ -7878,10 +7899,24 @@ instruct countTrailingZerosL(iRegINoSp dst, iRegL src) %{
   ins_pipe(ialu_reg);
 %}
 
+instruct countTrailingZerosL_cssc(iRegINoSp dst, iRegL src) %{
+  predicate(VM_Version::supports_cssc());
+  match(Set dst (CountTrailingZerosL src));
+
+  ins_cost(INSN_COST);
+  format %{ "ctz    $dst, $src" %}
+  ins_encode %{
+    __ ctz(as_Register($dst$$reg), as_Register($src$$reg));
+  %}
+
+  ins_pipe(ialu_reg);
+%}
+
 //---------- Population Count Instructions -------------------------------------
 //
 
 instruct popCountI(iRegINoSp dst, iRegIorL2I src, vRegF tmp) %{
+  predicate(!VM_Version::supports_cssc());
   match(Set dst (PopCountI src));
   effect(TEMP tmp);
   ins_cost(INSN_COST * 13);
@@ -7900,7 +7935,21 @@ instruct popCountI(iRegINoSp dst, iRegIorL2I src, vRegF tmp) %{
   ins_pipe(pipe_class_default);
 %}
 
+instruct popCountI_cssc(iRegINoSp dst, iRegIorL2I src) %{
+  predicate(VM_Version::supports_cssc());
+  match(Set dst (PopCountI src));
+  ins_cost(INSN_COST);
+
+  format %{ "cntw   $dst, $src" %}
+  ins_encode %{
+    __ cntw(as_Register($dst$$reg), as_Register($src$$reg));
+  %}
+
+  ins_pipe(ialu_reg);
+%}
+
 instruct popCountI_mem(iRegINoSp dst, memory4 mem, vRegF tmp) %{
+  predicate(!VM_Version::supports_cssc());
   match(Set dst (PopCountI (LoadI mem)));
   effect(TEMP tmp);
   ins_cost(INSN_COST * 13);
@@ -7921,8 +7970,26 @@ instruct popCountI_mem(iRegINoSp dst, memory4 mem, vRegF tmp) %{
   ins_pipe(pipe_class_default);
 %}
 
+instruct popCountI_mem_cssc(iRegINoSp dst, memory4 mem) %{
+  predicate(VM_Version::supports_cssc());
+  match(Set dst (PopCountI (LoadI mem)));
+  ins_cost(INSN_COST * 5);
+
+  format %{ "ldrw   $dst, $mem\n\t"
+            "cntw   $dst, $dst" %}
+  ins_encode %{
+    Register dst_reg = as_Register($dst$$reg);
+    loadStore(masm, &MacroAssembler::ldrw, dst_reg, $mem->opcode(),
+              as_Register($mem$$base), $mem$$index, $mem$$scale, $mem$$disp, 4);
+    __ cntw(dst_reg, dst_reg);
+  %}
+
+  ins_pipe(pipe_class_default);
+%}
+
 // Note: Long.bitCount(long) returns an int.
 instruct popCountL(iRegINoSp dst, iRegL src, vRegD tmp) %{
+  predicate(!VM_Version::supports_cssc());
   match(Set dst (PopCountL src));
   effect(TEMP tmp);
   ins_cost(INSN_COST * 13);
@@ -7941,7 +8008,21 @@ instruct popCountL(iRegINoSp dst, iRegL src, vRegD tmp) %{
   ins_pipe(pipe_class_default);
 %}
 
+instruct popCountL_cssc(iRegINoSp dst, iRegL src) %{
+  predicate(VM_Version::supports_cssc());
+  match(Set dst (PopCountL src));
+  ins_cost(INSN_COST);
+
+  format %{ "cnt    $dst, $src" %}
+  ins_encode %{
+    __ cnt(as_Register($dst$$reg), as_Register($src$$reg));
+  %}
+
+  ins_pipe(ialu_reg);
+%}
+
 instruct popCountL_mem(iRegINoSp dst, memory8 mem, vRegD tmp) %{
+  predicate(!VM_Version::supports_cssc());
   match(Set dst (PopCountL (LoadL mem)));
   effect(TEMP tmp);
   ins_cost(INSN_COST * 13);
@@ -7957,6 +8038,23 @@ instruct popCountL_mem(iRegINoSp dst, memory8 mem, vRegD tmp) %{
     __ cnt($tmp$$FloatRegister, __ T8B, $tmp$$FloatRegister);
     __ addv($tmp$$FloatRegister, __ T8B, $tmp$$FloatRegister);
     __ mov($dst$$Register, $tmp$$FloatRegister, __ D, 0);
+  %}
+
+  ins_pipe(pipe_class_default);
+%}
+
+instruct popCountL_mem_cssc(iRegINoSp dst, memory8 mem) %{
+  predicate(VM_Version::supports_cssc());
+  match(Set dst (PopCountL (LoadL mem)));
+  ins_cost(INSN_COST * 5);
+
+  format %{ "ldr    $dst, $mem\n\t"
+            "cnt    $dst, $dst" %}
+  ins_encode %{
+    Register dst_reg = as_Register($dst$$reg);
+    loadStore(masm, &MacroAssembler::ldr, dst_reg, $mem->opcode(),
+              as_Register($mem$$base), $mem$$index, $mem$$scale, $mem$$disp, 8);
+    __ cnt(dst_reg, dst_reg);
   %}
 
   ins_pipe(pipe_class_default);
@@ -13330,6 +13428,7 @@ instruct negD_reg_reg(vRegD dst, vRegD src) %{
 
 instruct absI_reg(iRegINoSp dst, iRegIorL2I src, rFlagsReg cr)
 %{
+  predicate(!VM_Version::supports_cssc());
   match(Set dst (AbsI src));
 
   effect(KILL cr);
@@ -13345,8 +13444,23 @@ instruct absI_reg(iRegINoSp dst, iRegIorL2I src, rFlagsReg cr)
   ins_pipe(pipe_class_default);
 %}
 
+instruct absI_reg_cssc(iRegINoSp dst, iRegIorL2I src)
+%{
+  predicate(VM_Version::supports_cssc());
+  match(Set dst (AbsI src));
+
+  ins_cost(INSN_COST);
+  format %{ "absw  $dst, $src\t# int abs" %}
+
+  ins_encode %{
+    __ absw(as_Register($dst$$reg), as_Register($src$$reg));
+  %}
+  ins_pipe(ialu_reg);
+%}
+
 instruct absL_reg(iRegLNoSp dst, iRegL src, rFlagsReg cr)
 %{
+  predicate(!VM_Version::supports_cssc());
   match(Set dst (AbsL src));
 
   effect(KILL cr);
@@ -13360,6 +13474,20 @@ instruct absL_reg(iRegLNoSp dst, iRegL src, rFlagsReg cr)
     __ cneg(as_Register($dst$$reg), as_Register($src$$reg), Assembler::LT);
   %}
   ins_pipe(pipe_class_default);
+%}
+
+instruct absL_reg_cssc(iRegLNoSp dst, iRegL src)
+%{
+  predicate(VM_Version::supports_cssc());
+  match(Set dst (AbsL src));
+
+  ins_cost(INSN_COST);
+  format %{ "abs  $dst, $src\t# long abs" %}
+
+  ins_encode %{
+    __ abs(as_Register($dst$$reg), as_Register($src$$reg));
+  %}
+  ins_pipe(ialu_reg);
 %}
 
 instruct absF_reg(vRegF dst, vRegF src) %{
@@ -14987,6 +15115,7 @@ instruct compI_reg_imm0(rFlagsReg cr, iRegI src)
 
 instruct minI_reg_reg(iRegINoSp dst, iRegIorL2I src1, iRegIorL2I src2)
 %{
+  predicate(!VM_Version::supports_cssc());
   match(Set dst (MinI src1 src2));
   ins_cost(INSN_COST * 3);
 
@@ -14997,8 +15126,22 @@ instruct minI_reg_reg(iRegINoSp dst, iRegIorL2I src1, iRegIorL2I src2)
   %}
 %}
 
+instruct minI_reg_reg_cssc(iRegINoSp dst, iRegIorL2I src1, iRegIorL2I src2)
+%{
+  predicate(VM_Version::supports_cssc());
+  match(Set dst (MinI src1 src2));
+  ins_cost(INSN_COST);
+
+  format %{ "sminw  $dst, $src1, $src2" %}
+  ins_encode %{
+    __ sminw(as_Register($dst$$reg), as_Register($src1$$reg), as_Register($src2$$reg));
+  %}
+  ins_pipe(ialu_reg_reg);
+%}
+
 instruct maxI_reg_reg(iRegINoSp dst, iRegIorL2I src1, iRegIorL2I src2)
 %{
+  predicate(!VM_Version::supports_cssc());
   match(Set dst (MaxI src1 src2));
   ins_cost(INSN_COST * 3);
 
@@ -15007,6 +15150,45 @@ instruct maxI_reg_reg(iRegINoSp dst, iRegIorL2I src1, iRegIorL2I src2)
     compI_reg_reg(cr, src1, src2);
     cmovI_reg_reg_gt(dst, src1, src2, cr);
   %}
+%}
+
+instruct maxI_reg_reg_cssc(iRegINoSp dst, iRegIorL2I src1, iRegIorL2I src2)
+%{
+  predicate(VM_Version::supports_cssc());
+  match(Set dst (MaxI src1 src2));
+  ins_cost(INSN_COST);
+
+  format %{ "smaxw  $dst, $src1, $src2" %}
+  ins_encode %{
+    __ smaxw(as_Register($dst$$reg), as_Register($src1$$reg), as_Register($src2$$reg));
+  %}
+  ins_pipe(ialu_reg_reg);
+%}
+
+instruct minL_reg_reg_cssc(iRegLNoSp dst, iRegL src1, iRegL src2)
+%{
+  predicate(VM_Version::supports_cssc());
+  match(Set dst (MinL src1 src2));
+  ins_cost(INSN_COST);
+
+  format %{ "smin   $dst, $src1, $src2" %}
+  ins_encode %{
+    __ smin(as_Register($dst$$reg), as_Register($src1$$reg), as_Register($src2$$reg));
+  %}
+  ins_pipe(ialu_reg_reg);
+%}
+
+instruct maxL_reg_reg_cssc(iRegLNoSp dst, iRegL src1, iRegL src2)
+%{
+  predicate(VM_Version::supports_cssc());
+  match(Set dst (MaxL src1 src2));
+  ins_cost(INSN_COST);
+
+  format %{ "smax   $dst, $src1, $src2" %}
+  ins_encode %{
+    __ smax(as_Register($dst$$reg), as_Register($src1$$reg), as_Register($src2$$reg));
+  %}
+  ins_pipe(ialu_reg_reg);
 %}
 
 

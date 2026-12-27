@@ -106,6 +106,10 @@ extern "C" int ic_ivau_probe(void);
 #ifndef HWCAP2_WFXT
 #define HWCAP2_WFXT (1u << 31)
 #endif
+
+#ifndef HWCAP2_CSSC
+#define HWCAP2_CSSC (1UL << 34)
+#endif
 #ifndef PR_SVE_GET_VL
 // For old toolchains which do not have SVE related macros defined.
 #define PR_SVE_SET_VL   50
@@ -159,7 +163,8 @@ void VM_Version::get_os_cpu_info() {
       // The synthetic CPU_A53MAC flag is set in VM_Version::initialize() because
       // there is no corresponding HWCAP flag.
       check_feature(auxv2, BIT_MASK(CPU_ECV),        HWCAP2_ECV) |
-      check_feature(auxv2, BIT_MASK(CPU_WFXT),       HWCAP2_WFXT);
+      check_feature(auxv2, BIT_MASK(CPU_WFXT),       HWCAP2_WFXT) |
+      check_feature(auxv2, BIT_MASK(CPU_CSSC),       HWCAP2_CSSC);
 
   uint64_t ctr_el0;
   uint64_t dczid_el0;

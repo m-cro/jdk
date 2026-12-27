@@ -3414,16 +3414,21 @@ void PhaseMacroExpand::eliminate_opaque_looplimit_macro_nodes() {
         C->remove_macro_node(n);
         success = true;
       } else if (n->Opcode() == Op_MaxL) {
-        // Since MaxL and MinL are not implemented in the backend, we expand them to
-        // a CMoveL construct now. At least until here, the type could be computed
-        // precisely. CMoveL is not so smart, but we can give it at least the best
-        // type we know abouot n now.
-        Node* repl = MinMaxNode::signed_max(n->in(1), n->in(2), _igvn.type(n), _igvn);
-        _igvn.replace_node(n, repl);
+        if (Matcher::match_rule_supported(Op_MaxL)) {
+          C->remove_macro_node(n);
+        } else {
+          // Lower MaxL to a conditional move when the backend has no matching rule.
+          Node* repl = MinMaxNode::signed_max(n->in(1), n->in(2), _igvn.type(n), _igvn);
+          _igvn.replace_node(n, repl);
+        }
         success = true;
       } else if (n->Opcode() == Op_MinL) {
-        Node* repl = MinMaxNode::signed_min(n->in(1), n->in(2), _igvn.type(n), _igvn);
-        _igvn.replace_node(n, repl);
+        if (Matcher::match_rule_supported(Op_MinL)) {
+          C->remove_macro_node(n);
+        } else {
+          Node* repl = MinMaxNode::signed_min(n->in(1), n->in(2), _igvn.type(n), _igvn);
+          _igvn.replace_node(n, repl);
+        }
         success = true;
       }
       assert(!success || (C->macro_count() == (old_macro_count - 1)), "elimination must have deleted one node from macro list");

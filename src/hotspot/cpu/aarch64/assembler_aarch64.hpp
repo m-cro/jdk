@@ -1946,6 +1946,55 @@ void mvnw(Register Rd, Register Rm,
 
 #undef INSN
 
+  // FEAT_CSSC scalar instructions
+  // Data-processing (1 source)
+#define INSN(NAME, op29, opcode2, opcode)                       \
+  void NAME(Register Rd, Register Rn) {                         \
+    starti;                                                     \
+    f(op29, 31, 29), f(0b11010110, 28, 21), f(opcode2, 20, 16); \
+    f(opcode, 15, 10), zrf(Rn, 5), zrf(Rd, 0);                  \
+  }
+
+  INSN(cntw, 0b010, 0b00000, 0b000111);
+  INSN(cnt,  0b110, 0b00000, 0b000111);
+  INSN(ctzw, 0b010, 0b00000, 0b000110);
+  INSN(ctz,  0b110, 0b00000, 0b000110);
+  INSN(absw, 0b010, 0b00000, 0b001000);
+  INSN(abs,  0b110, 0b00000, 0b001000);
+
+#undef INSN
+
+  // Data-processing (2 source)
+#define INSN(NAME, op29, opcode)                                \
+  void NAME(Register Rd, Register Rn, Register Rm) {            \
+    starti;                                                     \
+    f(op29, 31, 29), f(0b11010110, 28, 21), zrf(Rm, 16);        \
+    f(opcode, 15, 10), zrf(Rn, 5), zrf(Rd, 0);                  \
+  }
+
+  INSN(smaxw, 0b000, 0b011000);
+  INSN(sminw, 0b000, 0b011010);
+  INSN(smax,  0b100, 0b011000);
+  INSN(smin,  0b100, 0b011010);
+
+#undef INSN
+
+  // Min/Max (immediate)
+#define INSN(NAME, sf, op)                                      \
+  void NAME(Register Rd, Register Rn, int imm8) {               \
+    assert(imm8 >= -128 && imm8 <= 127, "invalid CSSC imm8");   \
+    starti;                                                     \
+    f(sf, 31), f(0b00100011100, 30, 20), f(op, 19, 18);         \
+    f(imm8 & 0xff, 17, 10), zrf(Rn, 5), zrf(Rd, 0);             \
+  }
+
+  INSN(smaxw, 0, 0b00);
+  INSN(sminw, 0, 0b10);
+  INSN(smax,  1, 0b00);
+  INSN(smin,  1, 0b10);
+
+#undef INSN
+
   // Data-processing (3 source)
   void data_processing(unsigned op54, unsigned op31, unsigned o0,
                        Register Rd, Register Rn, Register Rm,
