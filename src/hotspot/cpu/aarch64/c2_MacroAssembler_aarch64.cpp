@@ -1874,7 +1874,6 @@ void C2_MacroAssembler::neon_reduce_mul_integral(Register dst, BasicType bt,
         // dst = vtmp2[0] * isrc * vtmp2[1]
         umov(rscratch1, vtmp2, B, 0);
         mulw(dst, rscratch1, isrc);
-        sxtb(dst, dst);
         umov(rscratch1, vtmp2, B, 1);
         mulw(dst, rscratch1, dst);
         sxtb(dst, dst);
@@ -1891,7 +1890,6 @@ void C2_MacroAssembler::neon_reduce_mul_integral(Register dst, BasicType bt,
         }
         umov(rscratch1, vtmp1, H, 0);
         mulw(dst, rscratch1, isrc);
-        sxth(dst, dst);
         umov(rscratch1, vtmp1, H, 1);
         mulw(dst, rscratch1, dst);
         sxth(dst, dst);
