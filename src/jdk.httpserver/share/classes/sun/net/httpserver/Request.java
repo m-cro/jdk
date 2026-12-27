@@ -29,6 +29,7 @@ import java.net.ProtocolException;
 import java.nio.*;
 import java.io.*;
 import java.nio.channels.*;
+import java.nio.charset.StandardCharsets;
 import java.util.Objects;
 
 import com.sun.net.httpserver.*;
@@ -74,7 +75,7 @@ class Request {
 
     public String readLine() throws IOException {
         boolean gotLF = false;
-        StringBuilder lineBuf = new StringBuilder();
+        StringBuilder lineBuf = new StringBuilder(128);
         long lsize = 32;
 
         // For the first request that comes on a clear connection
@@ -154,7 +155,7 @@ class Request {
         }
         hdrs = new Headers();
 
-        char s[] = new char[10];
+        byte s[] = new byte[128];
         int len = 0;
 
         int firstc = is.read();
@@ -171,7 +172,7 @@ class Request {
             int c;
             boolean inKey = firstc != ' ' && firstc != '\t';
             checkCtl(firstc);
-            s[len++] = (char) firstc;
+            s[len++] = (byte) firstc;
             hsize = hsize + 1;
     parseloop:{
                 // We start parsing for a new name value pair here.
@@ -208,11 +209,11 @@ class Request {
                         break;
                     }
                     if (len >= s.length) {
-                        char ns[] = new char[s.length * 2];
+                        byte ns[] = new byte[s.length * 2];
                         System.arraycopy(s, 0, ns, 0, len);
                         s = ns;
                     }
-                    s[len++] = (char) c;
+                    s[len++] = (byte) c;
                     if (maxReqHeaderSize > 0 && len > maxRemaining) {
                         throw new IOException("Maximum header (" +
                                 "sun.net.httpserver.maxReqHeaderSize) exceeded, " +
@@ -221,24 +222,24 @@ class Request {
                 }
                 firstc = -1;
             }
-            while (len > 0 && s[len - 1] <= ' ')
+            while (len > 0 && (s[len - 1] & 0xFF) <= ' ')
                 len--;
             String k;
             if (keyend <= 0) {
                 k = null;
                 keyend = 0;
             } else {
-                k = String.copyValueOf(s, 0, keyend);
+                k = new String(s, 0, keyend, StandardCharsets.ISO_8859_1);
                 if (keyend < len && s[keyend] == ':')
                     keyend++;
-                while (keyend < len && s[keyend] <= ' ')
+                while (keyend < len && (s[keyend] & 0xFF) <= ' ')
                     keyend++;
             }
             String v;
             if (keyend >= len)
                 v = "";
             else
-                v = String.copyValueOf(s, keyend, len - keyend);
+                v = new String(s, keyend, len - keyend, StandardCharsets.ISO_8859_1);
 
             if (hdrs.size() >= ServerConfig.getMaxReqHeaders()) {
                 throw new IOException("Maximum number of request headers (" +

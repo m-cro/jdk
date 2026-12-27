@@ -36,7 +36,6 @@ import java.time.Instant;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.stream.Stream;
 import com.sun.net.httpserver.*;
 import static com.sun.net.httpserver.HttpExchange.RSPBODY_EMPTY;
 import static com.sun.net.httpserver.HttpExchange.RSPBODY_CHUNKED;
@@ -282,7 +281,7 @@ class ExchangeImpl {
         }
         this.rcode = rCode;
         String statusLine = "HTTP/1.1 " + rCode + Code.msg(rCode);
-        ByteArrayOutputStream tmpout = new ByteArrayOutputStream();
+        ByteArrayOutputStream tmpout = new ByteArrayOutputStream(256);
         PlaceholderOutputStream o = getPlaceholderResponseBody();
         tmpout.write(bytes(statusLine, false, 0), 0, statusLine.length());
         tmpout.write(CRLF);
@@ -343,12 +342,15 @@ class ExchangeImpl {
         // to the response header. Nothing to do if the exchange is
         // already set up to be closed.
         if (!close) {
-            Stream<String> conheader =
-                    Optional.ofNullable(rspHdrs.get("Connection"))
-                    .map(List::stream).orElse(Stream.empty());
-            if (conheader.anyMatch("close"::equalsIgnoreCase)) {
-                logger.log(Level.DEBUG, "Connection: close requested by handler");
-                close = true;
+            List<String> conheader = rspHdrs.get("Connection");
+            if (conheader != null) {
+                for (String val : conheader) {
+                    if ("close".equalsIgnoreCase(val)) {
+                        logger.log(Level.DEBUG, "Connection: close requested by handler");
+                        close = true;
+                        break;
+                    }
+                }
             }
         }
 
@@ -400,6 +402,7 @@ class ExchangeImpl {
      * we just down cast 16 bit Java chars to byte. We don't allow
      * any character that can't be encoded in 8 bits.
      */
+    @SuppressWarnings("deprecation")
     private byte[] bytes(String s, boolean isKey, int extra) throws IOException {
         Utils.checkHeader(s, !isKey);
         int slen = s.length();
@@ -407,10 +410,7 @@ class ExchangeImpl {
             int diff = slen + extra - rspbuf.length;
             rspbuf = new byte [2* (rspbuf.length + diff)];
         }
-        char c[] = s.toCharArray();
-        for (int i=0; i<c.length; i++) {
-            rspbuf[i] = (byte)c[i];
-        }
+        s.getBytes(0, slen, rspbuf, 0);
         return rspbuf;
     }
 

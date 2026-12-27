@@ -25,16 +25,15 @@
 
 package com.sun.net.httpserver;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.HashMap;
-import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.function.BiFunction;
-import java.util.stream.Collectors;
 import sun.net.httpserver.UnmodifiableHeaders;
 import sun.net.httpserver.Utils;
 
@@ -102,11 +101,10 @@ public class Headers implements Map<String, List<String>> {
      */
     public Headers(Map<String, List<String>> headers) {
         Objects.requireNonNull(headers);
-        var h = headers.entrySet().stream()
-                .collect(Collectors.toUnmodifiableMap(
-                        Entry::getKey, e -> new LinkedList<>(e.getValue())));
         map = new HashMap<>(32);
-        this.putAll(h);
+        for (Entry<String, List<String>> e : headers.entrySet()) {
+            this.put(e.getKey(), new ArrayList<>(e.getValue()));
+        }
     }
 
     /**
@@ -240,7 +238,7 @@ public class Headers implements Map<String, List<String>> {
         String k = normalize(key);
         List<String> l = map.get(k);
         if (l == null) {
-            l = new LinkedList<>();
+            l = new ArrayList<>(1);
             map.put(k, l);
         }
         l.add(value);
@@ -254,7 +252,7 @@ public class Headers implements Map<String, List<String>> {
      * @param value the header value to set
      */
     public void set(String key, String value) {
-        LinkedList<String> l = new LinkedList<>();
+        List<String> l = new ArrayList<>(1);
         l.add(value);
         put(key, l);
     }

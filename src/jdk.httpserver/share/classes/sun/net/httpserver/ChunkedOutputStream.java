@@ -107,24 +107,28 @@ class ChunkedOutputStream extends FilterOutputStream
         }
     }
 
+    private static final byte[] HEX_DIGITS = {
+        '0', '1', '2', '3', '4', '5', '6', '7',
+        '8', '9', 'a', 'b', 'c', 'd', 'e', 'f'
+    };
+
     /**
      * write out a chunk , and reset the pointers
      * chunk does not have to be CHUNK_SIZE bytes
      * count must == number of user bytes (<= CHUNK_SIZE)
      */
     private void writeChunk() throws IOException {
-        char[] c = Integer.toHexString(count).toCharArray();
-        int clen = c.length;
-        int startByte = 4 - clen;
-        int i;
-        for (i=0; i<clen; i++) {
-            buf[startByte+i] = (byte)c[i];
-        }
-        buf[startByte + (i++)] = '\r';
-        buf[startByte + (i++)] = '\n';
-        buf[startByte + (i++) + count] = '\r';
-        buf[startByte + (i++) + count] = '\n';
-        out.write(buf, startByte, i+count);
+        int val = count;
+        int startByte = 4;
+        do {
+            buf[--startByte] = HEX_DIGITS[val & 0xF];
+            val >>>= 4;
+        } while (val != 0);
+        buf[4] = '\r';
+        buf[5] = '\n';
+        buf[OFFSET + count] = '\r';
+        buf[OFFSET + count + 1] = '\n';
+        out.write(buf, startByte, (OFFSET - startByte) + count + 2);
         count = 0;
         pos = OFFSET;
     }
