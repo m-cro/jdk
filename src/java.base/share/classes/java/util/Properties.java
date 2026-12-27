@@ -687,13 +687,38 @@ public class Properties extends Hashtable<Object,Object> {
                                boolean escapeSpace,
                                boolean escapeUnicode) {
         int len = theString.length();
+        int x = 0;
+        for (; x < len; x++) {
+            char aChar = theString.charAt(x);
+            if ((aChar > 61) && (aChar < 127)) {
+                if (aChar == '\\') {
+                    break;
+                }
+                continue;
+            }
+            if (aChar == ' ') {
+                if (x == 0 || escapeSpace) {
+                    break;
+                }
+                continue;
+            }
+            if (aChar == '\t' || aChar == '\n' || aChar == '\r' || aChar == '\f' ||
+                    aChar == '=' || aChar == ':' || aChar == '#' || aChar == '!' ||
+                    (((aChar < 0x0020) || (aChar > 0x007e)) & escapeUnicode)) {
+                break;
+            }
+        }
+        if (x == len) {
+            return theString;
+        }
         int bufLen = len * 2;
         if (bufLen < 0) {
             bufLen = Integer.MAX_VALUE;
         }
         StringBuilder outBuffer = new StringBuilder(bufLen);
+        outBuffer.append(theString, 0, x);
         HexFormat hex = HexFormat.of().withUpperCase();
-        for(int x=0; x<len; x++) {
+        for (; x < len; x++) {
             char aChar = theString.charAt(x);
             // Handle common case first, selecting largest block that
             // avoids the specials below
